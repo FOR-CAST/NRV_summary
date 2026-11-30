@@ -7,7 +7,7 @@ defineModule(sim, list(
     person(c("Alex", "M."), "Chubaty", email = "achubaty@for-cast.ca", role = c("aut"))
   ),
   childModules = character(0),
-  version = list(NRV_summary = "2.1.0.9002"),
+  version = list(NRV_summary = "2.1.0.9003"),
   timeframe = as.POSIXlt(c(NA, NA)),
   timeunit = "year",
   citation = list("citation.bib"),
@@ -15,7 +15,7 @@ defineModule(sim, list(
   documentation = list("README.md", "NRV_summary.Rmd"), ## .md produced from .Rmd
   reqdPkgs = list(
     "arrow", "crayon", "data.table", "dplyr", "fs", "future", "future.apply", "future.callr",
-    "ggforce", "ggplot2", "gifski", "googledrive", "landscapemetrics", "qs2",
+    "ggforce", "ggplot2", "gifski", "googledrive", "landscapemetrics", "qs2", "ragg",
     "RColorBrewer", "reproducible", "rlang", "sf", "terra", "tidyterra",
     ## 1.2.0.9054: leadingByPixelGroup() (the annual series, `recordAnnualSeries`); 1.2.0.9024: leadingSpeciesProp()
     "PredictiveEcology/LandR@development (>= 1.2.0.9054)",
@@ -2652,7 +2652,7 @@ makeAnimation <- function(sim) {
         if (is.null(gg)) {
           NA_character_
         } else {
-          ggplot2::ggsave(task[["file"]], gg, width = task[["width"]], height = task[["height"]])
+          ggplot2::ggsave(task[["file"]], gg, width = task[["width"]], height = task[["height"]], device = ragg::agg_png)
           task[["file"]]
         }
       },
@@ -3288,7 +3288,8 @@ currentConditionAll <- function(sim) {
       } else {
         paste0(layerNames[i], ": ", inLayer[[j]]$unit, " - current condition relative to the NRV")
       }
-      ggplot2::ggsave(f, .currentConditionAll(d, title), width = 11, height = 2 + 0.25 * nrow(d), units = "in")
+      ggplot2::ggsave(f, .currentConditionAll(d, title), width = 11, height = 2 + 0.25 * nrow(d), units = "in",
+                      device = ragg::agg_png)
       files <- c(files, f)
     }
   }
@@ -3325,7 +3326,7 @@ currentConditionAll <- function(sim) {
         pages[[pg]], title = .pageTitle(paste0("Current condition relative to the NRV: ", p), pg, length(pages))
       )
       f <- file.path(dir, paste0("current_condition_", safe(p), "_p", pg, ".png"))
-      ggplot2::ggsave(f, g, width = lay$width, height = lay$height)
+      ggplot2::ggsave(f, g, width = lay$width, height = lay$height, device = ragg::agg_png)
       files <- c(files, f)
     }
   }
@@ -3364,13 +3365,13 @@ stabilityCheck <- function(sim) {
       g <- .stabilityPanels(series[series$id %in% pages[[pg]], , drop = FALSE], flags, window, ncol = lay$ncol,
                            sim$sppEquiv, P(sim)$sppEquivCol)
       f <- file.path(figDir, paste0("stability_", k, "_p", pg, ".png"))
-      ggplot2::ggsave(f, g, width = lay$width, height = lay$height)
+      ggplot2::ggsave(f, g, width = lay$width, height = lay$height, device = ragg::agg_png)
       files <- c(files, f)
     }
   }
   f <- file.path(figDir, "stability_summary.png")
   ggplot2::ggsave(f, .stabilitySummary(res, P(sim)$stabilityMinChange, sim$sppEquiv, P(sim)$sppEquivCol), width = 10,
-                  height = max(4, 0.25 * length(unique(res$metric))))
+                  height = max(4, 0.25 * length(unique(res$metric))), device = ragg::agg_png)
   invisible(registerOutputs(c(files, f), sim))
 }
 
@@ -3604,7 +3605,7 @@ standMetrics <- function(sim) {
   figDir <- .ppFigDir(sim, "st", sa)
   save <- function(data, f, dir = figDir) {
     f <- file.path(dir, paste0(f, ".png"))
-    ggplot2::ggsave(f, .standSeriesPanels(data), width = 9, height = 5, units = "in")
+    ggplot2::ggsave(f, .standSeriesPanels(data), width = 9, height = 5, units = "in", device = ragg::agg_png)
     f
   }
   groups <- .standGroups(.leadMax(series, ccRows), P(sim)$ageClasses)
@@ -3631,7 +3632,8 @@ standMetrics <- function(sim) {
     lay <- .ccOverviewLayout(length(unique(pages[[pg]]$panel)))
     f <- file.path(figDir, paste0("current_condition_overview_p", pg, ".png"))
     title <- .pageTitle(paste0("Current condition relative to the NRV: ", sa), pg, length(pages))
-    ggplot2::ggsave(f, .currentConditionOverview(pages[[pg]], title = title), width = lay$width, height = lay$height)
+    ggplot2::ggsave(f, .currentConditionOverview(pages[[pg]], title = title), width = lay$width, height = lay$height,
+                    device = ragg::agg_png)
     pngs <- c(pngs, f)
   }
   invisible(registerOutputs(pngs, sim))
@@ -3919,7 +3921,8 @@ autocorrSummary <- function(sim) {
   }
 
   f_png <- file.path(.ppFigDir(sim, "autocorrelation", "all"), "autocorrelation.png")
-  ggplot2::ggsave(f_png, .autocorrPanels(res, sim$sppEquiv, P(sim)$sppEquivCol), width = 12, height = 8)
+  ggplot2::ggsave(f_png, .autocorrPanels(res, sim$sppEquiv, P(sim)$sppEquivCol), width = 12, height = 8,
+                  device = ragg::agg_png)
   invisible(registerOutputs(c(f_csv, f_png), sim))
 }
 
