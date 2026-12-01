@@ -2,6 +2,8 @@ Known issues: <https://github.com/FOR-CAST/NRV_summary/issues>
 
 # NRV_summary (development version)
 
+* **Figures are drawn with ragg (`2.1.0.9003`).** Every `ggplot2::ggsave()` now names `device = ragg::agg_png`, and `ragg` is in `reqdPkgs`. ggplot2 already uses ragg for PNG files when it is installed, so the figures do not change where it is; naming it means they are never drawn with the slower `grDevices::png()`: without ragg, saving a figure fails (with a warning naming the file, for the figures drawn in parallel) instead of falling back to it.
+
 * **Mode 'multi' reads one copy of each map of a replicate-year (`2.1.0.9002`).** When a replicate folder held several copies of one year's `vegTypeMap`, `standAgeMap` or `pixelGroupMap` padded differently (left by an earlier run with another end year), the analyses read every copy, so each extra copy counted as one more map of that replicate-year. `InitMulti()` now keeps the copy padded to the digits of the last year of `simTimes`, else the first by name, as its check and the first replicate's files already did, and warns, naming the copies left out. Runs without copies are unchanged.
 
 * **The manual shows the module version as a badge (`2.1.0.9001`).** It is a shields.io image URL written at render time from the module's metadata, so the render still downloads nothing; PDF output leaves it out.
