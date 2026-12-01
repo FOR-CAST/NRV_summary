@@ -104,6 +104,17 @@ test_that("the worker carries no module state", {
   expect_lt(length(serialize(list(worker, lmSpecFn(fx)("rep01")), NULL)), 1e6)
 })
 
+test_that("the worker carries no source references", {
+  ## parsed with keep.source (as an installed package or a code-checking parse keeps it), a function's
+  ## srcref holds the whole parsed file, parse data included: MBs sent with every replicate
+  detachedFn <- moduleFn(".detachedFn", new.env())
+  f <- eval(parse(text = "function(x) {\n  x + 1\n}", keep.source = TRUE)[[1L]])
+  expect_false(is.null(attr(f, "srcref")))
+  g <- detachedFn(f)
+  expect_null(attr(g, "srcref"))
+  expect_identical(g(1), 2)
+})
+
 test_that("a failing replicate names its dataset and replicate", {
   dir <- withr::local_tempdir()
   fx <- parallelFixture(dir)

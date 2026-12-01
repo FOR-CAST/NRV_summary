@@ -1457,11 +1457,13 @@ InitMulti <- function(sim) {
   )
 }
 
-## `f` with a fresh environment under globalenv(): a closure carries its enclosing environment, which
-## for a module function is the module's (and `sim`), and `future` would serialize all of it with the
-## function to every worker. For functions that use only namespaced and base calls. (globalenv, not
-## baseenv: the latter trips future's "cycles in parent chains" during serialization.)
+## `f` with a fresh environment under globalenv() and no source references: a closure carries its
+## enclosing environment, which for a module function is the module's (and `sim`), and a srcref the
+## whole parsed file (parse data included, MBs), and `future` would serialize both with the function
+## to every worker. For functions that use only namespaced and base calls. (globalenv, not baseenv:
+## the latter trips future's "cycles in parent chains" during serialization.)
 .detachedFn <- function(f) {
+  f <- utils::removeSource(f)
   environment(f) <- new.env(parent = globalenv())
   f
 }
