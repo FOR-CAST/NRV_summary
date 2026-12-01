@@ -2579,6 +2579,31 @@ makeAnimation <- function(sim) {
   future::plan(strategy)
 }
 
+## Start `n` local PSOCK workers for the replicate aggregation and the figures; stop them with
+## parallel::stopCluster(). They start without the project's .Rprofile (`--no-init-file`): where it
+## activates renv, a worker took minutes to start on a busy node and the figure workers timed out.
+## They get this session's library paths instead, this session's terra memory cap, and one
+## data.table thread and one arrow CPU each, being one of many.
+.startNrvCluster <- function(n) {
+  memmax <- tryCatch(terra::terraOptions(print = FALSE)[["memmax"]], error = function(e) NULL)
+  if (!is.numeric(memmax) || !isTRUE(is.finite(memmax) && memmax > 0)) {
+    memmax <- NULL
+  }
+  ## one statement per element: parallelly joins them with ';' on the worker's command line
+  startup <- c(
+    "data.table::setDTthreads(1L)",
+    "if (requireNamespace('arrow', quietly = TRUE)) arrow::set_cpu_count(1L)",
+    "if (requireNamespace('terra', quietly = TRUE)) terra::terraOptions(progress = 0L)",
+    if (!is.null(memmax)) sprintf("terra::terraOptions(memmax = %.17g)", memmax)
+  )
+  parallelly::makeClusterPSOCK(
+    as.integer(n),
+    rscript_libs = .libPaths(),
+    rscript_args = "--no-init-file",
+    rscript_startup = startup
+  )
+}
+
 .plotWorkers <- function(sim, nTasks) {
   cap <- P(sim)$plotWorkers
   if (is.null(cap) || is.na(cap)) cap <- 1L
