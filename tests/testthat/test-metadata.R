@@ -53,7 +53,7 @@ test_that("parameters are the expected names", {
       ".plotInitialTime", ".plotInterval", ".plots", ".seed", ".studyAreaName",
       ".useCache", "ageClassCutOffs", "ageClasses", "ageClassMaxAge", "autocorrMaxLag", "ccStandAgeSource",
       "cohortDataFormat", "envelopeStyle", "mixedType",
-      "mode", "nrvWindow", "patchDirections", "plotWorkers", "postprocessEvents", "recordAnnualSeries", "reps",
+      "mode", "nrvWindow", "nrvWorkers", "patchDirections", "plotWorkers", "postprocessEvents", "recordAnnualSeries", "reps",
       "reuseAggregates", "sieveThresh", "simTimes", "sppEquivCol", "sppEquivColReporting", "stabilityAlpha",
       "stabilityMinChange", "stabilityWindow", "summaryInterval",
       "summaryPeriod", "timeSeriesTimes", "vegLeadingProportion"
@@ -74,7 +74,7 @@ test_that("every namespace the module calls is in reqdPkgs", {
   called <- unique(pd$text[pd$token == "SYMBOL_PACKAGE"])
   called <- setdiff(
     called,
-    c("base", "stats", "utils", "tools", "methods", "grDevices", "graphics")
+    c("base", "stats", "utils", "tools", "methods", "grDevices", "graphics", "parallel")
   )
   expect_identical(sort(setdiff(called, declared)), character(0))
 })

@@ -1,7 +1,7 @@
-## .writeRepDataset(spec_fn = ): each replicate of a dataset is a plain-data spec (an nrvtools producer
-## and its arguments), computed across the current future plan's workers. Parallel output must equal
-## sequential output, the worker must carry no module state, and a failing replicate must name its
-## dataset and replicate.
+## .writeRepDataset(spec_fn = ): with more than one worker in the current future plan, each replicate of
+## a dataset is a plain-data spec (an nrvtools producer and its arguments) computed on a worker; else
+## compute_fn() computes them here, as before. Parallel output must equal sequential output, the worker
+## must carry no module state, and a failing replicate must name its dataset and replicate.
 
 ## 3 replicates x 2 years of a 6 x 6 vegetation-type map, in repNN/ folders, and two subregions
 parallelFixture <- function(dir) {
@@ -40,13 +40,19 @@ lmSpecFn <- function(fx) {
   }
 }
 
-## .writeRepDataset with the module's unqualified helpers bound (as in test-nrv-window.R) and a
-## pass-through Cache()
+## the same, computed in this process, as the events' compute_fn does (without Cache())
+lmComputeFn <- function(fx) {
+  function(repID) {
+    sp <- lmSpecFn(fx)(repID)
+    do.call(nrvtools::nrv_metrics_landscape, sp$args)
+  }
+}
+
+## .writeRepDataset with the module's unqualified helpers bound, as in test-nrv-window.R
 writeRepDatasetFn <- function() {
   wrd <- moduleFn(".writeRepDataset", new.env())
   environment(wrd)$tidy_nrv_metrics <- nrvtools::tidy_nrv_metrics
   environment(wrd)$write_nrv_parquet <- nrvtools::write_nrv_parquet
-  environment(wrd)$Cache <- function(FUN, ..., .cacheExtra = NULL) FUN(...)
   wrd
 }
 
@@ -78,10 +84,10 @@ test_that("replicates written in parallel equal those written one at a time", {
   parRoot <- file.path(dir, "_aggregates", "lm_par")
 
   old <- future::plan(future::sequential)
-  wrd(seqRoot, names(fx$files), spec_fn = lmSpecFn(fx))
+  wrd(seqRoot, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx))
   future::plan(old)
   local2Workers()
-  wrd(parRoot, names(fx$files), spec_fn = lmSpecFn(fx))
+  wrd(parRoot, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx))
 
   seqParts <- readPartitions(seqRoot)
   expect_identical(names(seqParts), paste0("replicate=", names(fx$files), "/part-0.parquet"))
@@ -106,24 +112,30 @@ test_that("a failing replicate names its dataset and replicate", {
   root <- file.path(dir, "_aggregates", "lm_bad")
   local2Workers()
   expect_error(
-    wrd(root, names(fx$files), spec_fn = lmSpecFn(fx)),
+    wrd(root, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx)),
     "nrv_metrics_landscape failed for lm_bad, replicate rep02"
   )
 })
 
-test_that("a single replicate takes the sequential path", {
+test_that("a single replicate is computed in this process, by compute_fn", {
   dir <- withr::local_tempdir()
   fx <- parallelFixture(dir)
   wrd <- writeRepDatasetFn()
   ccSpec <- function(repID) lmSpecFn(fx)("rep01")
+  calls <- 0L
+  ccCompute <- function(repID) {
+    calls <<- calls + 1L
+    lmComputeFn(fx)("rep01")
+  }
   seqRoot <- file.path(dir, "_aggregates", "lm_cc_seq")
   parRoot <- file.path(dir, "_aggregates", "lm_cc_par")
 
   old <- future::plan(future::sequential)
-  wrd(seqRoot, "CC", spec_fn = ccSpec)
+  wrd(seqRoot, "CC", ccCompute, spec_fn = ccSpec)
   future::plan(old)
   local2Workers()
-  wrd(parRoot, "CC", spec_fn = ccSpec)
+  wrd(parRoot, "CC", ccCompute, spec_fn = ccSpec)
+  expect_identical(calls, 2L)
 
   expect_identical(names(readPartitions(parRoot)), "replicate=CC/part-0.parquet")
   expect_identical(readPartitions(parRoot), readPartitions(seqRoot))

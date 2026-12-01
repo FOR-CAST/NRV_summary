@@ -15,7 +15,7 @@ defineModule(sim, list(
   documentation = list("README.md", "NRV_summary.Rmd"), ## .md produced from .Rmd
   reqdPkgs = list(
     "arrow", "crayon", "data.table", "dplyr", "fs", "future", "future.apply", "future.callr",
-    "ggforce", "ggplot2", "gifski", "googledrive", "landscapemetrics", "qs2", "ragg",
+    "ggforce", "ggplot2", "gifski", "googledrive", "landscapemetrics", "parallelly", "qs2", "ragg",
     "RColorBrewer", "reproducible", "rlang", "sf", "terra", "tidyterra",
     ## 1.2.0.9054: leadingByPixelGroup() (the annual series, `recordAnnualSeries`); 1.2.0.9024: leadingSpeciesProp()
     "PredictiveEcology/LandR@development (>= 1.2.0.9054)",
@@ -105,6 +105,12 @@ defineModule(sim, list(
                           "at most 1. The LandWeb summaries (lw) and the per-class patch metric pages (pm)",
                           "pool only the summary times in it, and the envelope figures shade it; their",
                           "time series still show all of `summaryPeriod`.")),
+    defineParameter("nrvWorkers", "integer", 1L, 1L, NA,
+                    paste("(mode = 'multi') number of local worker processes that compute the replicates of",
+                          "each reporting layer in parallel (lm, pm, lw and bc). 1 (the default) computes them one",
+                          "at a time. The workers are PSOCK processes started without the project's .Rprofile,",
+                          "with this session's library paths; size it against the node's cores and RAM (each",
+                          "worker holds one replicate's maps for one layer).")),
     defineParameter("recordAnnualSeries", "logical", FALSE, NA, NA,
                     paste("(mode = 'single') record a few landscape scalars every year (proportion young and old,",
                           "mean stand age, total biomass, proportion by leading species) in",
@@ -1389,54 +1395,39 @@ InitMulti <- function(sim) {
     identical(readLines(.nrvStamp(root), warn = FALSE), paste(nrvYears, collapse = ","))
 }
 
-## Build the parquet dataset for one refCode: one partition per replicate. Either `compute_fn(repID)`
-## returns the raw metric list for one replicate (from a raw nrvtools producer), or `spec_fn(repID)`
-## returns the plain-data spec of that call: `list(fun = <name of an nrvtools producer>, args = <its
-## arguments>, cacheExtra = <for Cache()>)`. Specs are computed across the workers of the current
-## future plan when it has more than one and there is more than one replicate, else one at a time
-## through Cache(), as `compute_fn` is. `reuse = TRUE` skips the (expensive) recompute + rewrite when
-## the dataset is already complete for `repIDs` (see `.aggComplete()`) -- useful for iterating on the
-## plots/CSVs without re-running the landscape-metric aggregation.
+## Build the parquet dataset for one refCode: one partition per replicate. `compute_fn(repID)`
+## returns the raw metric list for one replicate (from a raw nrvtools producer). When the current future
+## plan has more than one worker, there is more than one replicate and `spec_fn` is given, the
+## replicates are computed across the workers instead: `spec_fn(repID)` returns the plain-data spec of
+## the same call, `list(fun = <name of an nrvtools producer>, args = <its arguments>, cacheExtra = <as
+## for Cache()>)`, which .repPartitionWorker() runs. `reuse = TRUE` skips the (expensive) recompute +
+## rewrite when the dataset is already complete for `repIDs` (see `.aggComplete()`) -- useful for
+## iterating on the plots/CSVs without re-running the landscape-metric aggregation.
 ## A dataset pooled over the NRV years passes them as `nrvYears`, stamped beside it, so that changing
 ## `nrvWindow` rebuilds it rather than reusing the years of the earlier run.
-.writeRepDataset <- function(root, repIDs, compute_fn = NULL, studyArea = NULL, scenario = NULL,
+.writeRepDataset <- function(root, repIDs, compute_fn, studyArea = NULL, scenario = NULL,
                              reuse = getOption("NRV_summary.reuseAggregates", FALSE),
                              nrvYears = NULL, spec_fn = NULL) {
-  if (is.null(compute_fn) == is.null(spec_fn)) {
-    stop("NRV_summary: .writeRepDataset() needs exactly one of compute_fn and spec_fn")
-  }
   if (!(reuse && .aggComplete(root, repIDs, nrvYears))) {
     unlink(root, recursive = TRUE)
-    if (!is.null(compute_fn)) {
+    if (!is.null(spec_fn) && length(repIDs) > 1L && future::nbrOfWorkers() > 1L) {
+      ## the specs are built here, so only plain data (and the detached worker) go to the workers
+      specs <- lapply(repIDs, spec_fn)
+      oldOpt <- options(future.globals.maxSize = 4 * 1024^3)
+      on.exit(options(oldOpt), add = TRUE)
+      future.apply::future_mapply(
+        .detachedFn(.repPartitionWorker),
+        spec = specs,
+        repID = repIDs,
+        MoreArgs = list(root = root, studyArea = studyArea, scenario = scenario),
+        SIMPLIFY = FALSE,
+        future.chunk.size = 1L,
+        future.seed = TRUE
+      )
+    } else {
       for (repID in repIDs) {
         tidied <- tidy_nrv_metrics(compute_fn(repID), studyArea = studyArea, scenario = scenario)
         write_nrv_parquet(tidied, root, replicate = repID)
-      }
-    } else {
-      ## the specs are built here, so only plain data (and the detached worker) go to the workers
-      specs <- lapply(repIDs, spec_fn)
-      if (length(repIDs) > 1L && future::nbrOfWorkers() > 1L) {
-        oldOpt <- options(future.globals.maxSize = 4 * 1024^3)
-        on.exit(options(oldOpt), add = TRUE)
-        future.apply::future_mapply(
-          .detachedFn(.repPartitionWorker),
-          spec = specs,
-          repID = repIDs,
-          MoreArgs = list(root = root, studyArea = studyArea, scenario = scenario),
-          SIMPLIFY = FALSE,
-          future.chunk.size = 1L,
-          future.seed = TRUE
-        )
-      } else {
-        for (i in seq_along(repIDs)) {
-          sp <- specs[[i]]
-          raw <- do.call(
-            Cache,
-            c(list(FUN = getExportedValue("nrvtools", sp$fun)), sp$args, list(.cacheExtra = sp$cacheExtra))
-          )
-          tidied <- tidy_nrv_metrics(raw, studyArea = studyArea, scenario = scenario)
-          write_nrv_parquet(tidied, root, replicate = repIDs[[i]])
-        }
       }
     }
     if (!is.null(nrvYears)) {
@@ -1496,7 +1487,7 @@ InitMulti <- function(sim) {
 }
 
 ## Build the parquet dataset for one refCode and return the across-replicate envelope.
-.buildRepDataset <- function(root, repIDs, compute_fn = NULL, studyArea = NULL, scenario = NULL,
+.buildRepDataset <- function(root, repIDs, compute_fn, studyArea = NULL, scenario = NULL,
                              id_cols = NULL, reuse = getOption("NRV_summary.reuseAggregates", FALSE),
                              perReplicate = FALSE, spec_fn = NULL) {
   .writeRepDataset(root, repIDs, compute_fn, studyArea = studyArea, scenario = scenario,
@@ -1635,10 +1626,9 @@ landscapeMetrics <- function(sim) {
 
   funList <- default_landscape_metrics() ## TODO: pass this further up via parameter funList_lm
 
-  oldPlan <- .planWithWorkers(pemisc::optimalClusterNum(5000, length(fvtm)))
-  on.exit(future::plan(oldPlan), add = TRUE)
-
   vtmByRep <- .filesByRep(fvtm)
+  restore <- .useNrvWorkers(P(sim)$nrvWorkers, length(vtmByRep))
+  on.exit(restore(), add = TRUE)
 
   lapply(
     mod$rptPolyNames,
@@ -1666,16 +1656,19 @@ landscapeMetrics <- function(sim) {
         return(invisible(NULL)) ## no named features in this layer within the study area
       }
 
-      ## raw per-replicate landscape metrics, Cached on the map file(s) it reads.
-      lmRaw <- function(vtm) {
-        Cache(
-          nrv_metrics_landscape,
-          summaryPolys = rptPoly,
-          polyCol = rptPolyCol,
-          vtm = vtm,
-          funList = funList,
-          .cacheExtra = file.info(vtm)[, c("size", "mtime")]
+      ## one replicate's landscape metrics, as a spec for .writeRepDataset() (Cached on the map
+      ## file(s) it reads when computed in this process)
+      lmSpec <- function(vtm) {
+        list(
+          fun = "nrv_metrics_landscape",
+          args = list(summaryPolys = rptPoly, polyCol = rptPolyCol, vtm = vtm, funList = funList),
+          cacheExtra = file.info(vtm)[, c("size", "mtime")]
         )
+      }
+      ## the same, computed here (Cached)
+      lmRaw <- function(vtm) {
+        sp <- lmSpec(vtm)
+        do.call(Cache, c(list(nrv_metrics_landscape), sp$args, list(.cacheExtra = sp$cacheExtra)))
       }
 
       ## current conditions: a single snapshot, summarised as one replicate.
@@ -1694,6 +1687,7 @@ landscapeMetrics <- function(sim) {
         .nrvAggRoot(sim, refCode),
         repIDs = names(vtmByRep),
         compute_fn = function(repID) lmRaw(vtmByRep[[repID]]),
+        spec_fn = function(repID) lmSpec(vtmByRep[[repID]]),
         perReplicate = TRUE
       )
 
@@ -1722,12 +1716,11 @@ patchMetrics <- function(sim) {
   studyAreaReporting <- sf::st_as_sf(sim$studyAreaReporting)
   funList <- default_patch_metrics() ## TODO: pass this further up via parameter funList_pm
 
-  oldPlan <- .planWithWorkers(pemisc::optimalClusterNum(5000, length(fvtm)))
-  on.exit(future::plan(oldPlan), add = TRUE)
-
   ## one parquet partition per replicate (the vtm/sam file vectors align by index).
   vtmByRep <- .filesByRep(fvtm)
   samByRep <- .filesByRep(fsam)
+  restore <- .useNrvWorkers(P(sim)$nrvWorkers, length(vtmByRep))
+  on.exit(restore(), add = TRUE)
 
   lapply(
     mod$rptPolyNames,
@@ -1752,18 +1745,20 @@ patchMetrics <- function(sim) {
         return(invisible(NULL)) ## no named features in this layer within the study area
       }
 
-      ## raw per-replicate patch metrics, Cached on the map files they read.
-      pmRaw <- function(vtm, sam) {
-        Cache(
-          calculatePatchMetrics,
-          sam = sam,
-          vtm = vtm,
-          flm = fflm,
-          summaryPolys = rptPoly,
-          polyCol = rptPolyCol,
-          funList = funList,
-          .cacheExtra = file.info(c(vtm, sam))[, c("size", "mtime")]
+      ## one replicate's patch metrics, as a spec for .writeRepDataset() (Cached on the map files they
+      ## read when computed in this process)
+      pmSpec <- function(vtm, sam) {
+        list(
+          fun = "calculatePatchMetrics",
+          args = list(sam = sam, vtm = vtm, flm = fflm, summaryPolys = rptPoly, polyCol = rptPolyCol,
+                      funList = funList),
+          cacheExtra = file.info(c(vtm, sam))[, c("size", "mtime")]
         )
+      }
+      ## the same, computed here (Cached)
+      pmRaw <- function(vtm, sam) {
+        sp <- pmSpec(vtm, sam)
+        do.call(Cache, c(list(calculatePatchMetrics), sp$args, list(.cacheExtra = sp$cacheExtra)))
       }
 
       ## current conditions, then the simulation results; then 0 ha of each class a subregion lacks
@@ -1773,7 +1768,8 @@ patchMetrics <- function(sim) {
       .writeRepDataset(
         simRoot,
         repIDs = names(vtmByRep),
-        compute_fn = function(repID) pmRaw(vtmByRep[[repID]], samByRep[[repID]])
+        compute_fn = function(repID) pmRaw(vtmByRep[[repID]], samByRep[[repID]]),
+        spec_fn = function(repID) pmSpec(vtmByRep[[repID]], samByRep[[repID]])
       )
       .fillClassAreaZeros(c(simRoot, ccRoot))
 
@@ -1818,14 +1814,13 @@ landWebMetrics <- function(sim) {
   funList <- default_landweb_metrics() ## TODO: pass this further up via parameter funList_lw
   idCols <- c("poly", "level", "class", "metric", "metric.1") ## pool across rep x NRV year (no time)
 
-  oldPlan <- .planWithWorkers(pemisc::optimalClusterNum(5000, length(fvtm)))
-  on.exit(future::plan(oldPlan), add = TRUE)
-
   ## pooled over summary years, so these are NRV distributions: only the NRV years
   nrvPeriod <- .nrvPeriod(sim)
   nrvYears <- .nrvYears(P(sim)$summaryPeriod, P(sim)$summaryInterval, P(sim)$nrvWindow)
   vtmByRep <- .filesByRep(.filesInPeriod(fvtm, nrvPeriod))
   tsfByRep <- .filesByRep(.filesInPeriod(ftsf, nrvPeriod))
+  restore <- .useNrvWorkers(P(sim)$nrvWorkers, length(vtmByRep))
+  on.exit(restore(), add = TRUE)
 
   lapply(
     mod$rptPolyNames,
@@ -1850,20 +1845,28 @@ landWebMetrics <- function(sim) {
         return(invisible(NULL)) ## no named features in this layer within the study area
       }
 
-      ## raw per-replicate LandWeb summaries, Cached on the map files they read.
-      lwRaw <- function(vtm, tsf) {
-        Cache(
-          calculateLandWebMetrics,
-          summaryPolys = rptPoly,
-          polyCol = rptPolyCol,
-          vtm = vtm,
-          age = tsf,
-          funList = funList,
-          ageClassCutOffs = P(sim)$ageClassCutOffs,
-          ageClasses = P(sim)$ageClasses,
-          directions = P(sim)$patchDirections, ## 4 = rook (v2), 8 = queen; -> largePatchCounts()
-          .cacheExtra = file.info(c(vtm, tsf))[, c("size", "mtime")]
+      ## one replicate's LandWeb summaries, as a spec for .writeRepDataset() (Cached on the map files
+      ## they read when computed in this process)
+      lwSpec <- function(vtm, tsf) {
+        list(
+          fun = "calculateLandWebMetrics",
+          args = list(
+            summaryPolys = rptPoly,
+            polyCol = rptPolyCol,
+            vtm = vtm,
+            age = tsf,
+            funList = funList,
+            ageClassCutOffs = P(sim)$ageClassCutOffs,
+            ageClasses = P(sim)$ageClasses,
+            directions = P(sim)$patchDirections ## 4 = rook (v2), 8 = queen; -> largePatchCounts()
+          ),
+          cacheExtra = file.info(c(vtm, tsf))[, c("size", "mtime")]
         )
+      }
+      ## the same, computed here (Cached)
+      lwRaw <- function(vtm, tsf) {
+        sp <- lwSpec(vtm, tsf)
+        do.call(Cache, c(list(calculateLandWebMetrics), sp$args, list(.cacheExtra = sp$cacheExtra)))
       }
 
       ## current conditions: a single (year-0) snapshot, treated as one replicate; simulation
@@ -1876,6 +1879,7 @@ landWebMetrics <- function(sim) {
         simRoot,
         repIDs = names(vtmByRep),
         compute_fn = function(repID) lwRaw(vtmByRep[[repID]], tsfByRep[[repID]]),
+        spec_fn = function(repID) lwSpec(vtmByRep[[repID]], tsfByRep[[repID]]),
         nrvYears = nrvYears
       )
       .fillLeadingZeros(c(simRoot, ccRoot))
@@ -1968,10 +1972,9 @@ patchMetricsSeralBC <- function(sim) {
   )
   rptPolyNames <- names(sim$reportingPolygons)
 
-  oldPlan <- .planWithWorkers(pemisc::optimalClusterNum(5000, length(fssm)))
-  on.exit(future::plan(oldPlan), add = TRUE)
-
   ssmByRep <- .filesByRep(fssm)
+  restore <- .useNrvWorkers(P(sim)$nrvWorkers, length(ssmByRep))
+  on.exit(restore(), add = TRUE)
 
   lapply(
     rptPolyNames,
@@ -1988,17 +1991,20 @@ patchMetricsSeralBC <- function(sim) {
       refCode <- LandWebUtils::refCodeFor("sspm", p)
       refCodeCC <- paste0(refCode, "_CC")
 
-      ## raw per-replicate seral patch metrics, Cached on the seral maps read.
-      bcRaw <- function(ssm) {
-        Cache(
-          calculatePatchMetricsSeral,
-          ssm = ssm,
-          flm = fflm,
-          summaryPolys = rptPoly,
-          polyCol = rptPolyCol,
-          funList = funList[[1]], ## TODO: temporarily, only patchAreasSeral
-          .cacheExtra = file.info(ssm)[, c("size", "mtime")]
+      ## one replicate's seral patch metrics, as a spec for .writeRepDataset() (Cached on the seral
+      ## maps read when computed in this process)
+      bcSpec <- function(ssm) {
+        list(
+          fun = "calculatePatchMetricsSeral",
+          args = list(ssm = ssm, flm = fflm, summaryPolys = rptPoly, polyCol = rptPolyCol,
+                      funList = funList[[1]]), ## TODO: temporarily, only patchAreasSeral
+          cacheExtra = file.info(ssm)[, c("size", "mtime")]
         )
+      }
+      ## the same, computed here (Cached)
+      bcRaw <- function(ssm) {
+        sp <- bcSpec(ssm)
+        do.call(Cache, c(list(calculatePatchMetricsSeral), sp$args, list(.cacheExtra = sp$cacheExtra)))
       }
 
       ## current conditions
@@ -2012,7 +2018,8 @@ patchMetricsSeralBC <- function(sim) {
       mod[[refCode]] <- .buildRepDataset(
         .nrvAggRoot(sim, refCode),
         repIDs = names(ssmByRep),
-        compute_fn = function(repID) bcRaw(ssmByRep[[repID]])
+        compute_fn = function(repID) bcRaw(ssmByRep[[repID]]),
+        spec_fn = function(repID) bcSpec(ssmByRep[[repID]])
       )
 
       .writeNrvSummaryCSVs(sim, mod[[refCode]], refCode, p)
@@ -2664,6 +2671,28 @@ makeAnimation <- function(sim) {
     rscript_args = "--no-init-file",
     rscript_startup = startup
   )
+}
+
+## Set up the workers for one metric event (`nWorkers` = the `nrvWorkers` parameter; `nUnits` = the
+## event's replicates per reporting layer) and return the function that undoes it, for on.exit(). With
+## `nWorkers` > 1: a .startNrvCluster() of min(nWorkers, nUnits) workers as the future plan (the
+## function also stops it; it is the function's "cluster" attribute). Otherwise the caller's plan, with
+## its worker count set as before.
+.useNrvWorkers <- function(nWorkers, nUnits) {
+  n <- nWorkers
+  if (is.null(n) || is.na(n)) n <- 1L
+  if (n > 1L) {
+    cl <- .startNrvCluster(min(as.integer(n), as.integer(nUnits)))
+    oldPlan <- future::plan(future::cluster, workers = cl)
+    restore <- function() {
+      future::plan(oldPlan)
+      parallel::stopCluster(cl)
+    }
+    attr(restore, "cluster") <- cl
+    return(restore)
+  }
+  oldPlan <- .planWithWorkers(pemisc::optimalClusterNum(5000, nUnits))
+  function() future::plan(oldPlan)
 }
 
 .plotWorkers <- function(sim, nTasks) {

@@ -174,6 +174,7 @@ test_that("bc's sieved seral maps get through the patch metrics, which take the 
   pm <- moduleFn("patchMetricsSeralBC", r$mod)
   e <- environment(pm)
   e$Cache <- function(FUN, ..., .cacheExtra = NULL) FUN(...)
+  e$P <- function(sim, ...) list(nrvWorkers = 1L) ## no module is loaded in `sim`, so P() has none to read
   build <- moduleFn(".buildRepDataset", r$mod)
   environment(build)$.summarizeRepDataset <- moduleFn(".summarizeRepDataset", r$mod)
   e$.buildRepDataset <- build
