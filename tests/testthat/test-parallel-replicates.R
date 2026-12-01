@@ -1,0 +1,130 @@
+## .writeRepDataset(spec_fn = ): each replicate of a dataset is a plain-data spec (an nrvtools producer
+## and its arguments), computed across the current future plan's workers. Parallel output must equal
+## sequential output, the worker must carry no module state, and a failing replicate must name its
+## dataset and replicate.
+
+## 3 replicates x 2 years of a 6 x 6 vegetation-type map, in repNN/ folders, and two subregions
+parallelFixture <- function(dir) {
+  lv <- data.frame(ID = 1:3, values = c("Decid", "Pine", "Fir"))
+  files <- list()
+  for (r in 1:3) {
+    repID <- sprintf("rep%02d", r)
+    rd <- file.path(dir, repID)
+    dir.create(rd)
+    files[[repID]] <- vapply(c(700L, 800L), function(y) {
+      set.seed(r * 1000L + y)
+      m <- terra::rast(nrows = 6, ncols = 6, xmin = 0, xmax = 600, ymin = 0, ymax = 600,
+                       crs = "EPSG:3857", vals = sample(1:3, 36, replace = TRUE))
+      levels(m) <- lv
+      f <- file.path(rd, sprintf("vegTypeMap_year%04d.tif", y))
+      terra::writeRaster(m, f, overwrite = TRUE)
+      f
+    }, character(1))
+  }
+  square <- function(x0) {
+    sf::st_polygon(list(rbind(c(x0, 0), c(x0 + 300, 0), c(x0 + 300, 600), c(x0, 600), c(x0, 0))))
+  }
+  polys <- sf::st_sf(Name = c("A", "B"), geometry = sf::st_sfc(square(0), square(300), crs = "EPSG:3857"))
+  list(files = files, polys = polys)
+}
+
+## landscape metrics of one replicate, as landscapeMetrics() builds them
+lmSpecFn <- function(fx) {
+  function(repID) {
+    list(
+      fun = "nrv_metrics_landscape",
+      args = list(summaryPolys = fx$polys, polyCol = "Name", vtm = fx$files[[repID]],
+                  funList = list("lsm_l_area_mn", "lsm_l_ai", "lsm_l_ed")),
+      cacheExtra = NULL
+    )
+  }
+}
+
+## .writeRepDataset with the module's unqualified helpers bound (as in test-nrv-window.R) and a
+## pass-through Cache()
+writeRepDatasetFn <- function() {
+  wrd <- moduleFn(".writeRepDataset", new.env())
+  environment(wrd)$tidy_nrv_metrics <- nrvtools::tidy_nrv_metrics
+  environment(wrd)$write_nrv_parquet <- nrvtools::write_nrv_parquet
+  environment(wrd)$Cache <- function(FUN, ..., .cacheExtra = NULL) FUN(...)
+  wrd
+}
+
+## every partition of a dataset, rows sorted, keyed by partition path
+readPartitions <- function(root) {
+  files <- sort(list.files(root, "\\.parquet$", recursive = TRUE))
+  stats::setNames(lapply(files, function(f) {
+    d <- as.data.frame(arrow::read_parquet(file.path(root, f)))
+    d <- d[do.call(order, c(unname(as.list(d)), method = "radix")), , drop = FALSE]
+    rownames(d) <- NULL
+    d
+  }), files)
+}
+
+## a 2-worker plan for the duration of the calling test
+local2Workers <- function(env = parent.frame()) {
+  startNrvCluster <- moduleFn(".startNrvCluster", new.env())
+  cl <- startNrvCluster(2L)
+  withr::defer(parallel::stopCluster(cl), envir = env)
+  old <- future::plan(future::cluster, workers = cl)
+  withr::defer(future::plan(old), envir = env)
+}
+
+test_that("replicates written in parallel equal those written one at a time", {
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  wrd <- writeRepDatasetFn()
+  seqRoot <- file.path(dir, "_aggregates", "lm_seq")
+  parRoot <- file.path(dir, "_aggregates", "lm_par")
+
+  old <- future::plan(future::sequential)
+  wrd(seqRoot, names(fx$files), spec_fn = lmSpecFn(fx))
+  future::plan(old)
+  local2Workers()
+  wrd(parRoot, names(fx$files), spec_fn = lmSpecFn(fx))
+
+  seqParts <- readPartitions(seqRoot)
+  expect_identical(names(seqParts), paste0("replicate=", names(fx$files), "/part-0.parquet"))
+  expect_gt(sum(vapply(seqParts, nrow, integer(1))), 0L)
+  expect_identical(readPartitions(parRoot), seqParts)
+})
+
+test_that("the worker carries no module state", {
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  detachedFn <- moduleFn(".detachedFn", new.env())
+  worker <- detachedFn(moduleFn(".repPartitionWorker", new.env()))
+  expect_identical(parent.env(environment(worker)), globalenv())
+  expect_lt(length(serialize(list(worker, lmSpecFn(fx)("rep01")), NULL)), 1e6)
+})
+
+test_that("a failing replicate names its dataset and replicate", {
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  fx$files[["rep02"]] <- file.path(dir, "rep02", c("missing_year0700.tif", "missing_year0800.tif"))
+  wrd <- writeRepDatasetFn()
+  root <- file.path(dir, "_aggregates", "lm_bad")
+  local2Workers()
+  expect_error(
+    wrd(root, names(fx$files), spec_fn = lmSpecFn(fx)),
+    "nrv_metrics_landscape failed for lm_bad, replicate rep02"
+  )
+})
+
+test_that("a single replicate takes the sequential path", {
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  wrd <- writeRepDatasetFn()
+  ccSpec <- function(repID) lmSpecFn(fx)("rep01")
+  seqRoot <- file.path(dir, "_aggregates", "lm_cc_seq")
+  parRoot <- file.path(dir, "_aggregates", "lm_cc_par")
+
+  old <- future::plan(future::sequential)
+  wrd(seqRoot, "CC", spec_fn = ccSpec)
+  future::plan(old)
+  local2Workers()
+  wrd(parRoot, "CC", spec_fn = ccSpec)
+
+  expect_identical(names(readPartitions(parRoot)), "replicate=CC/part-0.parquet")
+  expect_identical(readPartitions(parRoot), readPartitions(seqRoot))
+})

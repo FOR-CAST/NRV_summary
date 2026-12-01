@@ -1389,27 +1389,89 @@ InitMulti <- function(sim) {
     identical(readLines(.nrvStamp(root), warn = FALSE), paste(nrvYears, collapse = ","))
 }
 
-## Build the parquet dataset for one refCode: one partition per replicate. `compute_fn(repID)`
-## returns the raw metric list for one replicate (from a raw nrvtools producer). `reuse = TRUE` skips
-## the (expensive) recompute + rewrite when the dataset is already complete for `repIDs` (see
-## `.aggComplete()`) -- useful for iterating on the plots/CSVs without re-running the
-## landscape-metric aggregation.
+## Build the parquet dataset for one refCode: one partition per replicate. Either `compute_fn(repID)`
+## returns the raw metric list for one replicate (from a raw nrvtools producer), or `spec_fn(repID)`
+## returns the plain-data spec of that call: `list(fun = <name of an nrvtools producer>, args = <its
+## arguments>, cacheExtra = <for Cache()>)`. Specs are computed across the workers of the current
+## future plan when it has more than one and there is more than one replicate, else one at a time
+## through Cache(), as `compute_fn` is. `reuse = TRUE` skips the (expensive) recompute + rewrite when
+## the dataset is already complete for `repIDs` (see `.aggComplete()`) -- useful for iterating on the
+## plots/CSVs without re-running the landscape-metric aggregation.
 ## A dataset pooled over the NRV years passes them as `nrvYears`, stamped beside it, so that changing
 ## `nrvWindow` rebuilds it rather than reusing the years of the earlier run.
-.writeRepDataset <- function(root, repIDs, compute_fn, studyArea = NULL, scenario = NULL,
+.writeRepDataset <- function(root, repIDs, compute_fn = NULL, studyArea = NULL, scenario = NULL,
                              reuse = getOption("NRV_summary.reuseAggregates", FALSE),
-                             nrvYears = NULL) {
+                             nrvYears = NULL, spec_fn = NULL) {
+  if (is.null(compute_fn) == is.null(spec_fn)) {
+    stop("NRV_summary: .writeRepDataset() needs exactly one of compute_fn and spec_fn")
+  }
   if (!(reuse && .aggComplete(root, repIDs, nrvYears))) {
     unlink(root, recursive = TRUE)
-    for (repID in repIDs) {
-      tidied <- tidy_nrv_metrics(compute_fn(repID), studyArea = studyArea, scenario = scenario)
-      write_nrv_parquet(tidied, root, replicate = repID)
+    if (!is.null(compute_fn)) {
+      for (repID in repIDs) {
+        tidied <- tidy_nrv_metrics(compute_fn(repID), studyArea = studyArea, scenario = scenario)
+        write_nrv_parquet(tidied, root, replicate = repID)
+      }
+    } else {
+      ## the specs are built here, so only plain data (and the detached worker) go to the workers
+      specs <- lapply(repIDs, spec_fn)
+      if (length(repIDs) > 1L && future::nbrOfWorkers() > 1L) {
+        oldOpt <- options(future.globals.maxSize = 4 * 1024^3)
+        on.exit(options(oldOpt), add = TRUE)
+        future.apply::future_mapply(
+          .detachedFn(.repPartitionWorker),
+          spec = specs,
+          repID = repIDs,
+          MoreArgs = list(root = root, studyArea = studyArea, scenario = scenario),
+          SIMPLIFY = FALSE,
+          future.chunk.size = 1L,
+          future.seed = TRUE
+        )
+      } else {
+        for (i in seq_along(repIDs)) {
+          sp <- specs[[i]]
+          raw <- do.call(
+            Cache,
+            c(list(FUN = getExportedValue("nrvtools", sp$fun)), sp$args, list(.cacheExtra = sp$cacheExtra))
+          )
+          tidied <- tidy_nrv_metrics(raw, studyArea = studyArea, scenario = scenario)
+          write_nrv_parquet(tidied, root, replicate = repIDs[[i]])
+        }
+      }
     }
     if (!is.null(nrvYears)) {
       writeLines(paste(nrvYears, collapse = ","), .nrvStamp(root))
     }
   }
   invisible(root)
+}
+
+## One replicate of a dataset on a worker: run the spec's nrvtools producer, tidy its result and
+## write the replicate's partition; returns the partition's folder. Only namespaced calls, so it runs
+## detached from the module (see .detachedFn()). An error names the producer, the dataset and the
+## replicate.
+.repPartitionWorker <- function(spec, repID, root, studyArea = NULL, scenario = NULL) {
+  tryCatch(
+    {
+      raw <- do.call(getExportedValue("nrvtools", spec$fun), spec$args)
+      tidied <- nrvtools::tidy_nrv_metrics(raw, studyArea = studyArea, scenario = scenario)
+      nrvtools::write_nrv_parquet(tidied, root, replicate = repID)
+      file.path(root, paste0("replicate=", repID))
+    },
+    error = function(e) {
+      stop("NRV_summary: ", spec$fun, " failed for ", basename(root), ", replicate ", repID, ": ",
+           conditionMessage(e), call. = FALSE)
+    }
+  )
+}
+
+## `f` with a fresh environment under globalenv(): a closure carries its enclosing environment, which
+## for a module function is the module's (and `sim`), and `future` would serialize all of it with the
+## function to every worker. For functions that use only namespaced and base calls. (globalenv, not
+## baseenv: the latter trips future's "cycles in parent chains" during serialization.)
+.detachedFn <- function(f) {
+  environment(f) <- new.env(parent = globalenv())
+  f
 }
 
 ## The across-replicate envelope of one refCode's dataset, registering its parquet files.
@@ -1434,11 +1496,11 @@ InitMulti <- function(sim) {
 }
 
 ## Build the parquet dataset for one refCode and return the across-replicate envelope.
-.buildRepDataset <- function(root, repIDs, compute_fn, studyArea = NULL, scenario = NULL,
+.buildRepDataset <- function(root, repIDs, compute_fn = NULL, studyArea = NULL, scenario = NULL,
                              id_cols = NULL, reuse = getOption("NRV_summary.reuseAggregates", FALSE),
-                             perReplicate = FALSE) {
+                             perReplicate = FALSE, spec_fn = NULL) {
   .writeRepDataset(root, repIDs, compute_fn, studyArea = studyArea, scenario = scenario,
-                   reuse = reuse)
+                   reuse = reuse, spec_fn = spec_fn)
   .summarizeRepDataset(root, id_cols = id_cols, perReplicate = perReplicate)
 }
 
