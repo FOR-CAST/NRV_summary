@@ -1,7 +1,7 @@
 ---
 title: "NRV_summary Manual"
-subtitle: "v.2.1.0.9002"
-date: "Last updated: 2026-11-26"
+subtitle: "v.2.1.0.9003"
+date: "Last updated: 2026-12-01"
 output:
   bookdown::html_document2:
     toc: true
@@ -31,7 +31,7 @@ always_allow_html: true
 
 [![made-with-Markdown](figures/markdownBadge.png)](http://commonmark.org)
 
-[![module-version-Badge](https://img.shields.io/badge/NRV__summary-v.%202.1.0.9002-blue)](https://github.com/FOR-CAST/NRV_summary/releases)
+[![module-version-Badge](https://img.shields.io/badge/NRV__summary-v.%202.1.0.9003-blue)](https://github.com/FOR-CAST/NRV_summary/releases)
 
 <!-- if knitting to pdf remember to add the pandoc_args: ["--extract-media", "."] option to yml in order to get the badge images -->
 
@@ -101,7 +101,7 @@ Table \@ref(tab:reqdPkgs-NRV-summary) gives those that need at least a given ver
 </table>
 
 Most of these minimum versions are those of features the module calls: SpaDES.core's replicate helpers `dirnamesFromSet()` and `repFiles()`, nrvtools' readers and writers of both cohort formats, LandR's `leadingByPixelGroup()` for the annual series, and LandWebUtils' reporting groups.
-The other packages it needs, at any version, are arrow, crayon, data.table, dplyr, fs, future, future.apply, future.callr, ggforce, ggplot2, gifski, googledrive, landscapemetrics, qs2, RColorBrewer, reproducible, rlang, sf, terra, tidyterra.
+The other packages it needs, at any version, are arrow, crayon, data.table, dplyr, fs, future, future.apply, future.callr, ggforce, ggplot2, gifski, googledrive, landscapemetrics, qs2, ragg, RColorBrewer, reproducible, rlang, sf, terra, tidyterra.
 Rendering this manual also needs knitr, bookdown and kableExtra, and xmlparsedata for the event figures of the appendix.
 
 ## How the module works
