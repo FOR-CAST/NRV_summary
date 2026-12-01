@@ -1,6 +1,6 @@
 ---
 title: "NRV_summary Manual"
-subtitle: "v.2.1.0.9003"
+subtitle: "v.2.1.0.9004"
 date: "Last updated: 2026-12-01"
 output:
   bookdown::html_document2:
@@ -31,7 +31,7 @@ always_allow_html: true
 
 [![made-with-Markdown](figures/markdownBadge.png)](http://commonmark.org)
 
-[![module-version-Badge](https://img.shields.io/badge/NRV__summary-v.%202.1.0.9003-blue)](https://github.com/FOR-CAST/NRV_summary/releases)
+[![module-version-Badge](https://img.shields.io/badge/NRV__summary-v.%202.1.0.9004-blue)](https://github.com/FOR-CAST/NRV_summary/releases)
 
 <!-- if knitting to pdf remember to add the pandoc_args: ["--extract-media", "."] option to yml in order to get the badge images -->
 
@@ -101,7 +101,7 @@ Table \@ref(tab:reqdPkgs-NRV-summary) gives those that need at least a given ver
 </table>
 
 Most of these minimum versions are those of features the module calls: SpaDES.core's replicate helpers `dirnamesFromSet()` and `repFiles()`, nrvtools' readers and writers of both cohort formats, LandR's `leadingByPixelGroup()` for the annual series, and LandWebUtils' reporting groups.
-The other packages it needs, at any version, are arrow, crayon, data.table, dplyr, fs, future, future.apply, future.callr, ggforce, ggplot2, gifski, googledrive, landscapemetrics, qs2, ragg, RColorBrewer, reproducible, rlang, sf, terra, tidyterra.
+The other packages it needs, at any version, are arrow, crayon, data.table, dplyr, fs, future, future.apply, future.callr, ggforce, ggplot2, gifski, googledrive, landscapemetrics, parallelly, qs2, ragg, RColorBrewer, reproducible, rlang, sf, terra, tidyterra.
 Rendering this manual also needs knitr, bookdown and kableExtra, and xmlparsedata for the event figures of the appendix.
 
 ## How the module works
@@ -369,6 +369,15 @@ The subsections below say what each does and when to change it.
    <td style="text-align:left;"> TRUE </td>
   </tr>
   <tr>
+   <td style="text-align:left;"> nrvWorkers </td>
+   <td style="text-align:left;"> integer </td>
+   <td style="text-align:left;"> 1 </td>
+   <td style="text-align:left;"> 1 </td>
+   <td style="text-align:left;"> NA </td>
+   <td style="text-align:left;"> (mode = 'multi') number of local worker processes that compute the replicates of each reporting layer in parallel (lm, pm, lw and bc). 1 (the default) computes them one at a time. The workers are PSOCK processes started without the project's .Rprofile, with this session's library paths; size it against the node's cores and RAM (each worker holds one replicate's maps for one layer). </td>
+   <td style="text-align:left;"> TRUE </td>
+  </tr>
+  <tr>
    <td style="text-align:left;"> recordAnnualSeries </td>
    <td style="text-align:left;"> logical </td>
    <td style="text-align:left;"> FALSE </td>
@@ -401,7 +410,7 @@ The subsections below say what each does and when to change it.
    <td style="text-align:left;"> 8 </td>
    <td style="text-align:left;"> 1 </td>
    <td style="text-align:left;"> NA </td>
-   <td style="text-align:left;"> (mode = 'multi') hard cap on the number of local worker processes used to render the postprocess figures in parallel (each figure is an independent `ggsave`). The actual count is RAM-aware (`pemisc::optimalClusterNum`) but never exceeds this cap, so a shared compute node is not swamped; 1 renders sequentially. Uses `future` multisession (not fork; the crew worker is a mirai daemon). </td>
+   <td style="text-align:left;"> (mode = 'multi') hard cap on the number of local worker processes used to render the postprocess figures in parallel (each figure is an independent `ggsave`). The actual count is RAM-aware (`pemisc::optimalClusterNum`) but never exceeds this cap, so a shared compute node is not swamped; 1 renders sequentially. Uses local PSOCK worker processes started without the project's .Rprofile (not fork; the crew worker is a mirai daemon). </td>
    <td style="text-align:left;"> TRUE </td>
   </tr>
   <tr>
