@@ -136,8 +136,8 @@ defineModule(sim, list(
                           "render the postprocess figures in parallel (each figure is an independent",
                           "`ggsave`). The actual count is RAM-aware (`pemisc::optimalClusterNum`) but",
                           "never exceeds this cap, so a shared compute node is not swamped; 1 renders",
-                          "sequentially. Uses `future` multisession (not fork; the crew worker is a",
-                          "mirai daemon).")),
+                          "sequentially. Uses local PSOCK worker processes started without the project's",
+                          ".Rprofile (not fork; the crew worker is a mirai daemon).")),
     defineParameter("postprocessEvents", "character", c("lm", "pm"), NA, NA,
                     paste("Specify which subset of postprocessing events to run.",
                           "At least one of:",
@@ -2707,9 +2707,9 @@ makeAnimation <- function(sim) {
 }
 
 ## Render a list of self-contained plot tasks to PNGs, in parallel across .plotWorkers() local
-## `future` multisession processes (each task = one ggsave to its own file, so trivially parallel).
+## local worker processes (.startNrvCluster(); each task = one ggsave to its own file, so trivially parallel).
 ## Tasks carry only plain data (data.frame + strings + path) -- no sim / SpatRaster -- so they
-## serialize cleanly to workers. multisession (not fork) is used because the crew worker running
+## serialize cleanly to workers. PSOCK workers (not fork) are used because the crew worker running
 ## this target is a mirai daemon. data.table threads are pinned to 1 per worker to avoid
 ## oversubscription. A figure that fails to render warns with its file name, and the others are
 ## still rendered. Returns the written file paths.
@@ -2799,8 +2799,12 @@ makeAnimation <- function(sim) {
     ## default 500 MiB transfer guard. future.globals = FALSE: render_one is self-contained.
     oldOpt <- options(future.globals.maxSize = 4 * 1024^3)
     on.exit(options(oldOpt), add = TRUE)
-    oldPlan <- future::plan(future::multisession, workers = nWorkers)
+    ## workers that skip the project .Rprofile (see .startNrvCluster()): started through it, a busy
+    ## node's figure workers timed out ("Cluster setup failed")
+    cl <- .startNrvCluster(nWorkers)
+    oldPlan <- future::plan(future::cluster, workers = cl)
     on.exit(future::plan(oldPlan), add = TRUE)
+    on.exit(parallel::stopCluster(cl), add = TRUE)
     future.apply::future_lapply(
       tasks, render_one,
       future.globals = FALSE,
