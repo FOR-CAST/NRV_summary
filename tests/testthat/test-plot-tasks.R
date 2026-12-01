@@ -295,6 +295,32 @@ test_that("the figure tasks render to PNG", {
   expect_equal(files, tasks[[2]]$file)
 })
 
+test_that("figures drawn by several workers use the fast-starting cluster", {
+  withr::local_package("SpaDES.core")
+  mod <- new.env()
+  sim <- SpaDES.core::simInit(paths = testPaths)
+  polys <- c("Boreal", "Foothills", "Montane")
+  refCode <- LandWebUtils::refCodeFor("lm", "Caribou")
+  mod[[refCode]] <- new_envelope(polys)
+  mod[[paste0(refCode, "_CC")]] <- new_envelope(polys, cc = TRUE)
+  envelopeFigTasks <- moduleFn(".envelopeFigTasks", mod)
+  renderTasks <- moduleFn(".renderTasks", mod)
+  environment(renderTasks)$.plotWorkers <- function(sim, nTasks) 2L
+  started <- NULL
+  startNrvCluster <- moduleFn(".startNrvCluster", new.env())
+  environment(renderTasks)$.startNrvCluster <- function(n) {
+    started <<- n
+    startNrvCluster(n)
+  }
+
+  tasks <- envelopeFigTasks(sim, "lm", "Caribou", ylab = "value")[1:2]
+  files <- renderTasks(sim, tasks)
+
+  expect_identical(started, 2L)
+  expect_setequal(files, taskFiles(tasks))
+  expect_equal(unname(file.exists(files)), rep(TRUE, 2L))
+})
+
 test_that("a run empties the figure folders of the events it draws, and only those", {
   withr::local_package("SpaDES.core")
   mod <- new.env()

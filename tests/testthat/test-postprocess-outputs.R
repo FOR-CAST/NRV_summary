@@ -173,7 +173,12 @@ test_that("bc's sieved seral maps get through the patch metrics, which take the 
   terra::writeRaster(terra::rast(rtm, vals = 1L), r$mod$flm)
   pm <- moduleFn("patchMetricsSeralBC", r$mod)
   e <- environment(pm)
-  e$Cache <- function(FUN, ..., .cacheExtra = NULL) FUN(...)
+  cached <- character()
+  e$Cache <- function(FUN, ..., .cacheExtra = NULL) {
+    cached <<- c(cached, deparse(substitute(FUN))[1L])
+    FUN(...)
+  }
+  e$P <- function(sim, ...) list(nrvWorkers = 1L) ## no module is loaded in `sim`, so P() has none to read
   build <- moduleFn(".buildRepDataset", r$mod)
   environment(build)$.summarizeRepDataset <- moduleFn(".summarizeRepDataset", r$mod)
   e$.buildRepDataset <- build
@@ -184,6 +189,8 @@ test_that("bc's sieved seral maps get through the patch metrics, which take the 
   expect_equal(unique(r$mod$sspm_NDTBEC$time), 1000)
   seral <- utils::read.csv(file.path(r$out, "SeralTable.csv"))
   expect_setequal(seral$class, c("early", "mid"))
+  ## Cache() gets the producer by name, as before: its name labels the cache and its messages
+  expect_identical(unique(cached), "calculatePatchMetricsSeral")
 
   ## nrvtools' own parser on the labels it builds from the maps' paths
   ssm <- unname(c(r$mod$ssm0, r$mod$ssm))

@@ -206,7 +206,9 @@ test_that("lw pools only the NRV-year files, and stamps exactly those years", {
   e$.writeNrvSummaryCSVs <- function(...) NULL
   ## the maps each replicate's metrics are computed from
   read <- list()
+  cached <- character()
   e$Cache <- function(f, ..., vtm, age) {
+    cached <<- c(cached, deparse(substitute(f))[1L])
     read[[length(read) + 1L]] <<- list(vtm = vtm, age = age)
     data.frame(level = "landscape", class = NA_character_, id = NA_integer_, metric = "leadingProp",
                value = 1, rep = "x", time = 700L, poly = "A", metric.1 = "Pine")
@@ -227,4 +229,6 @@ test_that("lw pools only the NRV-year files, and stamps exactly those years", {
   expect_identical(unique(basename(dirname(unlist(lapply(simReads, `[[`, "vtm"))))), c("rep01", "rep02"))
   stamp <- readLines(file.path(root, "_aggregates", LandWebUtils::refCodeFor("lw", "A"), "nrvYears.txt"))
   expect_identical(stamp, "950,1000")
+  ## Cache() gets the producer by name, as before: its name labels the cache and its messages
+  expect_identical(unique(cached), "calculateLandWebMetrics")
 })
