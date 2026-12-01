@@ -87,7 +87,7 @@ test_that("replicates written in parallel equal those written one at a time", {
   wrd(seqRoot, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx))
   future::plan(old)
   local2Workers()
-  wrd(parRoot, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx))
+  wrd(parRoot, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx), parallel = TRUE)
 
   seqParts <- readPartitions(seqRoot)
   expect_identical(names(seqParts), paste0("replicate=", names(fx$files), "/part-0.parquet"))
@@ -112,7 +112,7 @@ test_that("a failing replicate names its dataset and replicate", {
   root <- file.path(dir, "_aggregates", "lm_bad")
   local2Workers()
   expect_error(
-    wrd(root, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx)),
+    wrd(root, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx), parallel = TRUE),
     "nrv_metrics_landscape failed for lm_bad, replicate rep02"
   )
 })
@@ -134,9 +134,26 @@ test_that("a single replicate is computed in this process, by compute_fn", {
   wrd(seqRoot, "CC", ccCompute, spec_fn = ccSpec)
   future::plan(old)
   local2Workers()
-  wrd(parRoot, "CC", ccCompute, spec_fn = ccSpec)
+  wrd(parRoot, "CC", ccCompute, spec_fn = ccSpec, parallel = TRUE)
   expect_identical(calls, 2L)
 
   expect_identical(names(readPartitions(parRoot)), "replicate=CC/part-0.parquet")
   expect_identical(readPartitions(parRoot), readPartitions(seqRoot))
 })
+
+test_that("a caller's multi-worker plan computes the replicates here unless parallel = TRUE", {
+  ## nrvWorkers = 1 keeps the old code path whatever plan the caller set (the events pass
+  ## parallel = TRUE only when they started the workers themselves)
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  wrd <- writeRepDatasetFn()
+  calls <- 0L
+  compute <- function(repID) {
+    calls <<- calls + 1L
+    lmComputeFn(fx)(repID)
+  }
+  local2Workers()
+  wrd(file.path(dir, "_aggregates", "lm_caller_plan"), names(fx$files), compute, spec_fn = lmSpecFn(fx))
+  expect_identical(calls, 3L)
+})
+

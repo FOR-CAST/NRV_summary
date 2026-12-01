@@ -33,3 +33,17 @@ test_that("nrvWorkers = 1 leaves a sequential plan alone", {
   restore()
   expect_s3_class(future::plan(), "sequential")
 })
+
+test_that("nrvWorkers = 1 sets a caller's parallel plan to the cap for all the event's files, as before", {
+  skip_if_not(parallelly::supportsMulticore(), "multicore futures not supported here")
+  old <- future::plan(future::multicore, workers = 2L)
+  withr::defer(future::plan(old))
+  useNrvWorkers <- moduleFn(".useNrvWorkers", new.env())
+
+  restore <- useNrvWorkers(nWorkers = 1L, nUnits = 2L, nFiles = 14L)
+  expect_equal(future::nbrOfWorkers(), pemisc::optimalClusterNum(5000, 14L))
+  expect_null(attr(restore, "cluster"))
+  restore()
+  expect_equal(future::nbrOfWorkers(), 2)
+})
+
