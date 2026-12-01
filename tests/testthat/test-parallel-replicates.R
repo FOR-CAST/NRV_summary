@@ -168,3 +168,51 @@ test_that("a caller's multi-worker plan computes the replicates here unless para
   expect_identical(calls, 3L)
 })
 
+test_that("arguments every replicate shares go to the workers once, in a file", {
+  ## a landbase layer's polygons serialize to ~150 MB; sent inside every replicate's future they
+  ## made the calling process spend its time serializing while the workers waited
+  shareSpecArgs <- moduleFn(".shareSpecArgs", new.env())
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  big <- fx$polys
+  big$pad <- list(stats::runif(1e6), stats::runif(1e6)) ## ~16 MB, as a large layer would be
+  specs <- lapply(c("rep01", "rep02", "rep03"), function(r) {
+    list(fun = "nrv_metrics_landscape",
+         args = list(summaryPolys = big, polyCol = "Name", vtm = paste0(r, ".tif")),
+         cacheExtra = NULL)
+  })
+
+  sh <- shareSpecArgs(specs, dir = dir)
+
+  expect_true(file.exists(sh$file))
+  expect_null(sh$specs[[1]]$args$summaryPolys)
+  expect_lt(length(serialize(sh$specs[[1]], NULL)), 1e5)
+  expect_identical(vapply(sh$specs, function(s) s$args$vtm, ""), c("rep01.tif", "rep02.tif", "rep03.tif"))
+  expect_identical(unique(vapply(sh$specs, function(s) s$shared, "")), sh$file)
+  shared <- qs2::qs_read(sh$file)
+  expect_identical(shared$summaryPolys, big)
+  expect_identical(shared$polyCol, "Name")
+
+  ## one spec, or nothing shared: unchanged, no file
+  one <- shareSpecArgs(specs[1], dir = dir)
+  expect_identical(one$specs, specs[1])
+  expect_identical(one$file, character(0))
+})
+
+test_that("a single replicate computed here under the event's workers runs its futures in-line", {
+  ## the current condition is one replicate (one year): under the event's cluster, nrvtools' per-year
+  ## future would ship the layer's polygons to a worker for nothing
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  wrd <- writeRepDatasetFn()
+  seen <- NULL
+  ccCompute <- function(repID) {
+    seen <<- future::nbrOfWorkers()
+    lmComputeFn(fx)("rep01")
+  }
+  local2Workers()
+  wrd(file.path(dir, "_aggregates", "lm_cc_inline"), "CC", ccCompute, parallel = TRUE)
+  expect_identical(as.numeric(seen), 1)
+  expect_equal(future::nbrOfWorkers(), 2) ## the event's plan is back afterwards
+})
+

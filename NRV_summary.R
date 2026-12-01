@@ -1399,7 +1399,9 @@ InitMulti <- function(sim) {
 ## returns the raw metric list for one replicate (from a raw nrvtools producer). With `parallel = TRUE`
 ## (the events pass it when .useNrvWorkers() started workers), more than one worker in the current
 ## future plan, more than one replicate and `spec_fn` given, the replicates are computed across the
-## workers instead: `spec_fn(repID)` returns the plain-data spec of
+## workers instead (a single replicate is computed here with the plan set to sequential, so that its
+## producer's per-year futures do not send the layer's polygons to a worker): `spec_fn(repID)` returns the
+## plain-data spec of
 ## the same call, `list(fun = <name of an nrvtools producer>, args = <its arguments>, cacheExtra = <as
 ## for Cache()>)`, which .repPartitionWorker() runs. `reuse = TRUE` skips the (expensive) recompute +
 ## rewrite when the dataset is already complete for `repIDs` (see `.aggComplete()`) -- useful for
@@ -1412,8 +1414,11 @@ InitMulti <- function(sim) {
   if (!(reuse && .aggComplete(root, repIDs, nrvYears))) {
     unlink(root, recursive = TRUE)
     if (isTRUE(parallel) && !is.null(spec_fn) && length(repIDs) > 1L && future::nbrOfWorkers() > 1L) {
-      ## the specs are built here, so only plain data (and the detached worker) go to the workers
-      specs <- lapply(repIDs, spec_fn)
+      ## the specs are built here, so only plain data (and the detached worker) go to the workers; what
+      ## every replicate shares (the layer's polygons) goes once, in a file the workers read
+      shared <- .shareSpecArgs(lapply(repIDs, spec_fn))
+      on.exit(unlink(shared$file), add = TRUE)
+      specs <- shared$specs
       oldOpt <- options(future.globals.maxSize = 4 * 1024^3)
       on.exit(options(oldOpt), add = TRUE)
       future.apply::future_mapply(
@@ -1426,6 +1431,12 @@ InitMulti <- function(sim) {
         future.seed = TRUE
       )
     } else {
+      if (isTRUE(parallel) && future::nbrOfWorkers() > 1L) {
+        ## computed here under the event's workers (a single replicate: the current condition): the
+        ## producer's per-year futures run in-line rather than sending the layer's polygons to a worker
+        oldPlan <- future::plan(future::sequential)
+        on.exit(future::plan(oldPlan), add = TRUE)
+      }
       for (repID in repIDs) {
         tidied <- tidy_nrv_metrics(compute_fn(repID), studyArea = studyArea, scenario = scenario)
         write_nrv_parquet(tidied, root, replicate = repID)
@@ -1445,7 +1456,11 @@ InitMulti <- function(sim) {
 .repPartitionWorker <- function(spec, repID, root, studyArea = NULL, scenario = NULL) {
   tryCatch(
     {
-      raw <- do.call(getExportedValue("nrvtools", spec$fun), spec$args)
+      args <- spec$args
+      if (!is.null(spec$shared)) {
+        args <- c(args, qs2::qs_read(spec$shared))
+      }
+      raw <- do.call(getExportedValue("nrvtools", spec$fun), args)
       tidied <- nrvtools::tidy_nrv_metrics(raw, studyArea = studyArea, scenario = scenario)
       nrvtools::write_nrv_parquet(tidied, root, replicate = repID)
       file.path(root, paste0("replicate=", repID))
@@ -1455,6 +1470,33 @@ InitMulti <- function(sim) {
            conditionMessage(e), call. = FALSE)
     }
   )
+}
+
+## The arguments every spec in `specs` shares (identical(); the same layer polygons, polygon column
+## and metric list for each replicate) written once to a qs2 file in `dir` and replaced in each spec by
+## `shared = <that file>`, which .repPartitionWorker() reads back. Sent inside every replicate's future,
+## a landbase layer's polygons (~150 MB serialized) took the calling process minutes per replicate
+## to send, while the workers waited. Returns list(specs, file); with one spec or nothing shared, the
+## specs unchanged and no file.
+.shareSpecArgs <- function(specs, dir = tempdir()) {
+  if (length(specs) < 2L) {
+    return(list(specs = specs, file = character(0)))
+  }
+  first <- specs[[1L]]$args
+  same <- names(first)[vapply(names(first), function(a) {
+    all(vapply(specs[-1L], function(sp) identical(sp$args[[a]], first[[a]]), logical(1)))
+  }, logical(1))]
+  if (!length(same)) {
+    return(list(specs = specs, file = character(0)))
+  }
+  file <- tempfile("nrvShared", tmpdir = dir, fileext = ".qs2")
+  qs2::qs_save(first[same], file)
+  specs <- lapply(specs, function(sp) {
+    sp$args[same] <- NULL
+    sp$shared <- file
+    sp
+  })
+  list(specs = specs, file = file)
 }
 
 ## `f` with a fresh environment under globalenv() and no source references: a closure carries its
@@ -1688,6 +1730,7 @@ landscapeMetrics <- function(sim) {
           .nrvAggRoot(sim, refCodeCC),
           repIDs = "CC",
           compute_fn = function(repID) lmRaw(fvtm0),
+          parallel = inParallel,
           perReplicate = TRUE
         )
       )
@@ -1784,7 +1827,8 @@ patchMetrics <- function(sim) {
       ## current conditions, then the simulation results; then 0 ha of each class a subregion lacks
       ccRoot <- .nrvAggRoot(sim, refCodeCC)
       simRoot <- .nrvAggRoot(sim, refCode)
-      .writeRepDataset(ccRoot, repIDs = "CC", compute_fn = function(repID) pmRaw(fvtm0, fsam0))
+      .writeRepDataset(ccRoot, repIDs = "CC", compute_fn = function(repID) pmRaw(fvtm0, fsam0),
+                       parallel = inParallel)
       .writeRepDataset(
         simRoot,
         repIDs = names(vtmByRep),
@@ -1906,7 +1950,8 @@ landWebMetrics <- function(sim) {
       ## each replicate-year for the vegetation types a subregion shows but lacks there.
       ccRoot <- .nrvAggRoot(sim, refCodeCC)
       simRoot <- .nrvAggRoot(sim, refCode)
-      .writeRepDataset(ccRoot, repIDs = "CC", compute_fn = function(repID) lwRaw(fvtm0, ftsf0))
+      .writeRepDataset(ccRoot, repIDs = "CC", compute_fn = function(repID) lwRaw(fvtm0, ftsf0),
+                       parallel = inParallel)
       .writeRepDataset(
         simRoot,
         repIDs = names(vtmByRep),
@@ -2052,7 +2097,8 @@ patchMetricsSeralBC <- function(sim) {
       mod[[refCodeCC]] <- .buildRepDataset(
         .nrvAggRoot(sim, refCodeCC),
         repIDs = "CC",
-        compute_fn = function(repID) bcRaw(fssm0)
+        compute_fn = function(repID) bcRaw(fssm0),
+        parallel = inParallel
       )
 
       ## simulation results
