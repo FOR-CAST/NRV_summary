@@ -321,6 +321,36 @@ test_that("figures drawn by several workers use the fast-starting cluster", {
   expect_equal(unname(file.exists(files)), rep(TRUE, 2L))
 })
 
+test_that("figure workers get their task, not the calling stack", {
+  ## future (1.82.0) sends with every future the calls on the stack: inside a SpaDES event, the simList
+  withr::local_package("SpaDES.core")
+  mod <- new.env()
+  sim <- SpaDES.core::simInit(paths = testPaths)
+  polys <- c("Boreal", "Foothills", "Montane")
+  refCode <- LandWebUtils::refCodeFor("lm", "Caribou")
+  mod[[refCode]] <- new_envelope(polys)
+  mod[[paste0(refCode, "_CC")]] <- new_envelope(polys, cc = TRUE)
+  envelopeFigTasks <- moduleFn(".envelopeFigTasks", mod)
+  renderTasks <- moduleFn(".renderTasks", mod)
+  environment(renderTasks)$.plotWorkers <- function(sim, nTasks) 2L
+  sent <- NULL
+  startNrvCluster <- moduleFn(".startNrvCluster", new.env())
+  environment(renderTasks)$.startNrvCluster <- function(n) {
+    cl <- startNrvCluster(n)
+    before <- bytesSent(cl)
+    ## runs as .renderTasks() returns, before it stops the cluster
+    withr::defer(sent <<- bytesSent(cl) - before, envir = parent.frame())
+    cl
+  }
+  tasks <- envelopeFigTasks(sim, "lm", "Caribou", ylab = "value")[1:2]
+  caller <- function(big) renderTasks(sim, tasks)
+
+  files <- do.call(caller, list(stats::runif(5e6))) ## 40 MB held by calls on the stack
+
+  expect_setequal(files, taskFiles(tasks))
+  expect_lt(sent, length(serialize(tasks, NULL)) + 5e6)
+})
+
 test_that("a run empties the figure folders of the events it draws, and only those", {
   withr::local_package("SpaDES.core")
   mod <- new.env()
