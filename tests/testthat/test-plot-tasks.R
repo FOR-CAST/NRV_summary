@@ -322,7 +322,9 @@ test_that("figures drawn by several workers use the fast-starting cluster", {
 })
 
 test_that("figure workers get their task, not the calling stack", {
-  ## future (1.82.0) sends with every future the calls on the stack: inside a SpaDES event, the simList
+  ## future (1.82.0) sends with every future the calls on the stack: inside a SpaDES event, the simList.
+  ## Parsed with source references, as installed: the figure function sent with each task must not
+  ## carry them (the whole parsed file).
   withr::local_package("SpaDES.core")
   mod <- new.env()
   sim <- SpaDES.core::simInit(paths = testPaths)
@@ -331,7 +333,7 @@ test_that("figure workers get their task, not the calling stack", {
   mod[[refCode]] <- new_envelope(polys)
   mod[[paste0(refCode, "_CC")]] <- new_envelope(polys, cc = TRUE)
   envelopeFigTasks <- moduleFn(".envelopeFigTasks", mod)
-  renderTasks <- moduleFn(".renderTasks", mod)
+  renderTasks <- moduleFn(".renderTasks", mod, keepSource = TRUE)
   environment(renderTasks)$.plotWorkers <- function(sim, nTasks) 2L
   sent <- NULL
   startNrvCluster <- moduleFn(".startNrvCluster", new.env())

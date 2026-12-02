@@ -217,6 +217,21 @@ test_that("a replicate's worker gets its task, not the calling stack", {
   expect_identical(names(readPartitions(root)), paste0("replicate=", names(fx$files), "/part-0.parquet"))
 })
 
+test_that("the dataset's folder is made before its replicates go to the workers", {
+  ## workers making it at once raced on CI (EACCES on a folder another worker was making)
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  wrd <- writeRepDatasetFn()
+  root <- file.path(dir, "_aggregates", "lm_mkdir")
+  made <- NA
+  environment(wrd)$.clusterLapply <- function(cl, X, fun, ...) {
+    made <<- dir.exists(root)
+    list()
+  }
+  wrd(root, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx), cluster = list("a cluster"))
+  expect_true(made)
+})
+
 test_that("messages and warnings on the workers reach the caller, and values come back in order", {
   clusterLapply <- moduleFn(".clusterLapply", new.env())
   cl <- local2Cluster()

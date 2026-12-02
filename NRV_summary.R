@@ -1415,6 +1415,8 @@ InitMulti <- function(sim) {
       ## every replicate shares (the layer's polygons) goes once, in a file the workers read
       shared <- .shareSpecArgs(lapply(repIDs, spec_fn))
       on.exit(unlink(shared$file), add = TRUE)
+      ## made here: workers making it at once can race (EACCES on a folder another one is making)
+      dir.create(root, recursive = TRUE, showWarnings = FALSE)
       tasks <- Map(function(spec, repID) list(spec = spec, repID = repID), shared$specs, repIDs)
       runTask <- .detachedFn(function(task, worker, root, studyArea, scenario) {
         worker(task$spec, task$repID, root, studyArea, scenario)
@@ -2898,9 +2900,11 @@ makeAnimation <- function(sim) {
   ## worker. The body only calls namespaced / base functions, so a fresh env under globalenv()
   ## resolves everything; each task's data is shipped on its own as the mapped argument. (globalenv,
   ## not baseenv -- the latter trips future's "cycles in parent chains" during serialization.)
+  ## .detachedFn() also drops the source references (the whole parsed file), sent with every task.
+  render_one <- .detachedFn(render_one)
   environment(render_one) <- new.env(parent = globalenv())
   ## the module helper render_one uses, detached the same way
-  addNrv <- .addNrvShading
+  addNrv <- .detachedFn(.addNrvShading)
   environment(addNrv) <- new.env(parent = globalenv())
   assign(".addNrvShading", addNrv, envir = environment(render_one))
 

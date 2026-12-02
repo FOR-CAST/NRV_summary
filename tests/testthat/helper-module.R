@@ -2,14 +2,15 @@
 
 ## A module function, with `mod` bound to `modEnv`. In CI the tests run against the package
 ## rendition (convertToPackage()), where the functions are in the namespace but `mod` is not; run
-## by hand from the module, they are parsed out of <module>.R.
-moduleFn <- function(name, modEnv) {
+## by hand from the module, they are parsed out of <module>.R (with source references if
+## `keepSource`, as an installed package or a parsed module keeps them).
+moduleFn <- function(name, modEnv, keepSource = FALSE) {
   fn <- get0(name, mode = "function")
   if (is.null(fn)) {
     src <- file.path(moduleRoot, paste0(moduleName, ".R"))
     skip_if_not(file.exists(src), "module source not found")
     defs <- new.env(parent = globalenv())
-    for (x in parse(src, keep.source = FALSE)) {
+    for (x in parse(src, keep.source = keepSource)) {
       if (is.call(x) && identical(x[[1L]], as.name("<-")) && is.call(x[[3L]]) &&
             identical(x[[3L]][[1L]], as.name("function"))) {
         eval(x, defs)
