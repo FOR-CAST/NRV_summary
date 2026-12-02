@@ -14,12 +14,26 @@ test_that("nrvWorkers starts min(nrvWorkers, replicates) workers, and restore un
   useNrvWorkers <- moduleFn(".useNrvWorkers", new.env())
 
   restore <- useNrvWorkers(nWorkers = 4L, nUnits = 3L)
-  expect_equal(future::nbrOfWorkers(), 3)
   cl <- attr(restore, "cluster")
   expect_length(cl, 3L)
+  expect_identical(unlist(parallel::clusterEvalQ(cl, 1L)), rep(1L, 3L))
   restore()
   expect_s3_class(future::plan(), "sequential")
   expect_error(parallel::clusterEvalQ(cl, 1))
+})
+
+test_that("while its workers are up, an event's own futures run in-line, and the caller's plan comes back", {
+  ## the replicates go to the workers directly (.clusterLapply()); a future started in the event (the
+  ## current condition's per-year futures) would send the calls on the stack, the simList among them
+  skip_if_not(parallelly::supportsMulticore(), "multicore futures not supported here")
+  old <- future::plan(future::multicore, workers = 2L)
+  withr::defer(future::plan(old))
+  useNrvWorkers <- moduleFn(".useNrvWorkers", new.env())
+
+  restore <- useNrvWorkers(nWorkers = 4L, nUnits = 3L)
+  expect_equal(future::nbrOfWorkers(), 1)
+  restore()
+  expect_equal(future::nbrOfWorkers(), 2)
 })
 
 test_that("nrvWorkers = 1 leaves a sequential plan alone", {

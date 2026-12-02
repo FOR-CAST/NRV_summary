@@ -1,7 +1,8 @@
-## .writeRepDataset(spec_fn = ): with more than one worker in the current future plan, each replicate of
-## a dataset is a plain-data spec (an nrvtools producer and its arguments) computed on a worker; else
+## .writeRepDataset(spec_fn = , cluster = ): given the event's cluster, each replicate of a dataset is a
+## plain-data spec (an nrvtools producer and its arguments) computed on one of its workers; else
 ## compute_fn() computes them here, as before. Parallel output must equal sequential output, the worker
-## must carry no module state, and a failing replicate must name its dataset and replicate.
+## must carry no module state, only its task may go to it, and a failing replicate must name its
+## dataset and replicate.
 
 ## 3 replicates x 2 years of a 6 x 6 vegetation-type map, in repNN/ folders, and two subregions
 parallelFixture <- function(dir) {
@@ -67,13 +68,12 @@ readPartitions <- function(root) {
   }), files)
 }
 
-## a 2-worker plan for the duration of the calling test
-local2Workers <- function(env = parent.frame()) {
+## a 2-worker cluster for the duration of the calling test
+local2Cluster <- function(env = parent.frame()) {
   startNrvCluster <- moduleFn(".startNrvCluster", new.env())
   cl <- startNrvCluster(2L)
   withr::defer(parallel::stopCluster(cl), envir = env)
-  old <- future::plan(future::cluster, workers = cl)
-  withr::defer(future::plan(old), envir = env)
+  cl
 }
 
 test_that("replicates written in parallel equal those written one at a time", {
@@ -86,8 +86,8 @@ test_that("replicates written in parallel equal those written one at a time", {
   old <- future::plan(future::sequential)
   wrd(seqRoot, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx))
   future::plan(old)
-  local2Workers()
-  wrd(parRoot, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx), parallel = TRUE)
+  cl <- local2Cluster()
+  wrd(parRoot, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx), cluster = cl)
 
   seqParts <- readPartitions(seqRoot)
   expect_identical(names(seqParts), paste0("replicate=", names(fx$files), "/part-0.parquet"))
@@ -121,9 +121,9 @@ test_that("a failing replicate names its dataset and replicate", {
   fx$files[["rep02"]] <- file.path(dir, "rep02", c("missing_year0700.tif", "missing_year0800.tif"))
   wrd <- writeRepDatasetFn()
   root <- file.path(dir, "_aggregates", "lm_bad")
-  local2Workers()
+  cl <- local2Cluster()
   expect_error(
-    wrd(root, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx), parallel = TRUE),
+    wrd(root, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx), cluster = cl),
     "nrv_metrics_landscape failed for lm_bad, replicate rep02"
   )
 })
@@ -144,17 +144,17 @@ test_that("a single replicate is computed in this process, by compute_fn", {
   old <- future::plan(future::sequential)
   wrd(seqRoot, "CC", ccCompute, spec_fn = ccSpec)
   future::plan(old)
-  local2Workers()
-  wrd(parRoot, "CC", ccCompute, spec_fn = ccSpec, parallel = TRUE)
+  cl <- local2Cluster()
+  wrd(parRoot, "CC", ccCompute, spec_fn = ccSpec, cluster = cl)
   expect_identical(calls, 2L)
 
   expect_identical(names(readPartitions(parRoot)), "replicate=CC/part-0.parquet")
   expect_identical(readPartitions(parRoot), readPartitions(seqRoot))
 })
 
-test_that("a caller's multi-worker plan computes the replicates here unless parallel = TRUE", {
-  ## nrvWorkers = 1 keeps the old code path whatever plan the caller set (the events pass
-  ## parallel = TRUE only when they started the workers themselves)
+test_that("a caller's multi-worker plan computes the replicates here unless given the cluster", {
+  ## nrvWorkers = 1 keeps the old code path whatever plan the caller set (the events pass a cluster
+  ## only when they started the workers themselves)
   dir <- withr::local_tempdir()
   fx <- parallelFixture(dir)
   wrd <- writeRepDatasetFn()
@@ -163,8 +163,100 @@ test_that("a caller's multi-worker plan computes the replicates here unless para
     calls <<- calls + 1L
     lmComputeFn(fx)(repID)
   }
-  local2Workers()
+  cl <- local2Cluster()
+  old <- future::plan(future::cluster, workers = cl)
+  withr::defer(future::plan(old))
   wrd(file.path(dir, "_aggregates", "lm_caller_plan"), names(fx$files), compute, spec_fn = lmSpecFn(fx))
   expect_identical(calls, 3L)
 })
 
+test_that("arguments every replicate shares go to the workers once, in a file", {
+  ## a landbase layer's polygons serialize to ~150 MB; sent inside every replicate's future they
+  ## made the calling process spend its time serializing while the workers waited
+  shareSpecArgs <- moduleFn(".shareSpecArgs", new.env())
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  big <- fx$polys
+  big$pad <- list(stats::runif(1e6), stats::runif(1e6)) ## ~16 MB, as a large layer would be
+  specs <- lapply(c("rep01", "rep02", "rep03"), function(r) {
+    list(fun = "nrv_metrics_landscape",
+         args = list(summaryPolys = big, polyCol = "Name", vtm = paste0(r, ".tif")),
+         cacheExtra = NULL)
+  })
+
+  sh <- shareSpecArgs(specs, dir = dir)
+
+  expect_true(file.exists(sh$file))
+  expect_null(sh$specs[[1]]$args$summaryPolys)
+  expect_lt(length(serialize(sh$specs[[1]], NULL)), 1e5)
+  expect_identical(vapply(sh$specs, function(s) s$args$vtm, ""), c("rep01.tif", "rep02.tif", "rep03.tif"))
+  expect_identical(unique(vapply(sh$specs, function(s) s$shared, "")), sh$file)
+  shared <- qs2::qs_read(sh$file)
+  expect_identical(shared$summaryPolys, big)
+  expect_identical(shared$polyCol, "Name")
+
+  ## one spec, or nothing shared: unchanged, no file
+  one <- shareSpecArgs(specs[1], dir = dir)
+  expect_identical(one$specs, specs[1])
+  expect_identical(one$file, character(0))
+})
+
+test_that("a replicate's worker gets its task, not the calling stack", {
+  ## future (1.82.0) sends with every future the calls on the stack. Inside a SpaDES event they hold
+  ## the simList, which went to a worker with every replicate (~3 GB each, for a few KB of task).
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  wrd <- writeRepDatasetFn()
+  cl <- local2Cluster()
+  root <- file.path(dir, "_aggregates", "lm_stack")
+  caller <- function(big) wrd(root, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx), cluster = cl)
+
+  before <- bytesSent(cl)
+  do.call(caller, list(stats::runif(5e6))) ## 40 MB held by calls on the stack
+  expect_lt(bytesSent(cl) - before, 5e6)
+  expect_identical(names(readPartitions(root)), paste0("replicate=", names(fx$files), "/part-0.parquet"))
+})
+
+test_that("the dataset's folder is made before its replicates go to the workers", {
+  ## workers making it at once raced on CI (EACCES on a folder another worker was making)
+  dir <- withr::local_tempdir()
+  fx <- parallelFixture(dir)
+  wrd <- writeRepDatasetFn()
+  root <- file.path(dir, "_aggregates", "lm_mkdir")
+  made <- NA
+  environment(wrd)$.clusterLapply <- function(cl, X, fun, ...) {
+    made <<- dir.exists(root)
+    list()
+  }
+  wrd(root, names(fx$files), lmComputeFn(fx), spec_fn = lmSpecFn(fx), cluster = list("a cluster"))
+  expect_true(made)
+})
+
+test_that("messages and warnings on the workers reach the caller, and values come back in order", {
+  clusterLapply <- moduleFn(".clusterLapply", new.env())
+  cl <- local2Cluster()
+  f <- function(x) {
+    message("working on ", x)
+    warning("odd ", x, call. = FALSE)
+    x * 2
+  }
+  environment(f) <- globalenv()
+  msgs <- character(0)
+  warns <- character(0)
+
+  out <- withCallingHandlers(
+    clusterLapply(cl, list(1, 2, 3), f),
+    message = function(m) {
+      msgs <<- c(msgs, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    },
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+
+  expect_identical(out, list(2, 4, 6))
+  expect_setequal(msgs, paste0("working on ", 1:3, "\n"))
+  expect_setequal(warns, paste("odd", 1:3))
+})
