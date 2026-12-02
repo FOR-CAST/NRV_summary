@@ -1,7 +1,7 @@
 ---
 title: "NRV_summary Manual"
-subtitle: "v.2.1.0.9004"
-date: "Last updated: 2026-12-01"
+subtitle: "v.2.1.0.9006"
+date: "Last updated: 2026-12-02"
 output:
   bookdown::html_document2:
     toc: true
@@ -31,7 +31,7 @@ always_allow_html: true
 
 [![made-with-Markdown](figures/markdownBadge.png)](http://commonmark.org)
 
-[![module-version-Badge](https://img.shields.io/badge/NRV__summary-v.%202.1.0.9004-blue)](https://github.com/FOR-CAST/NRV_summary/releases)
+[![module-version-Badge](https://img.shields.io/badge/NRV__summary-v.%202.1.0.9006-blue)](https://github.com/FOR-CAST/NRV_summary/releases)
 
 <!-- if knitting to pdf remember to add the pandoc_args: ["--extract-media", "."] option to yml in order to get the badge images -->
 
