@@ -31,9 +31,10 @@ always_allow_html: true
 ## Chunks are not run unless they say so. Rendering downloads and installs nothing: the citation
 ## style (citations/ecology-letters.csl) and the Markdown badge (figures/markdownBadge.png) are in
 ## the repository, the version badge is an image URL the reader's browser fetches, and the tables
-## use the base pipe, not dplyr's. The kable() tables set their format per output: left to
-## kableExtra, the HTML gets a second table label and the numbering skips, and a
-## format = "html" table is dropped from a PDF (a manual that includes this chapter).
+## use the base pipe, not dplyr's. The tables set their format per output, as
+## SpaDES.docs::moduleTable() does: left to kableExtra, the HTML gets a second table label and the
+## numbering skips, and a format = "html" table is dropped from a PDF (a manual that includes this
+## chapter).
 knitr::opts_chunk$set(echo = TRUE, eval = FALSE, results = "hold")
 ```
 
@@ -133,9 +134,7 @@ Table \@ref(tab:moduleInputs-NRV-summary) lists the module's input objects.
 
 ```{r moduleInputs-NRV-summary, echo = FALSE, eval = TRUE, message = FALSE, warning = FALSE}
 df_inputs <- SpaDES.core::moduleInputs("NRV_summary", "..")
-knitr::kable(df_inputs, format = if (knitr::is_latex_output()) "latex" else "html", booktabs = TRUE,
-             caption = "List of (ref:NRV-summary) input objects and their description.") |>
-  kableExtra::kable_styling(latex_options = "scale_down", full_width = TRUE)
+SpaDES.docs::moduleTable(df_inputs, caption = "List of (ref:NRV-summary) input objects and their description.")
 ```
 
 ### Mode 'single'
@@ -179,9 +178,7 @@ The subsections below say what each does and when to change it.
 
 ```{r moduleParams-NRV-summary, echo = FALSE, eval = TRUE, message = FALSE, warning = FALSE}
 df_params <- SpaDES.core::moduleParams("NRV_summary", "..")
-knitr::kable(df_params, format = if (knitr::is_latex_output()) "latex" else "html", booktabs = TRUE,
-             caption = "List of (ref:NRV-summary) parameters and their description.") |>
-  kableExtra::kable_styling(latex_options = "scale_down", full_width = TRUE)
+SpaDES.docs::moduleTable(df_params, caption = "List of (ref:NRV-summary) parameters and their description.")
 ```
 
 ### Mode, years and replicates
