@@ -1,7 +1,7 @@
 ---
 title: "NRV_summary Manual"
 subtitle: "v.2.1.0.9006"
-date: "Last updated: 2026-12-02"
+date: "Last updated: 2026-12-05"
 output:
   bookdown::html_document2:
     toc: true
