@@ -10,47 +10,12 @@ test_that(".nrvYears are the summary times in the last nrvWindow of the summary 
   expect_identical(nrvYears(c(700L, 1000L), 100L, 0.5), c(900L, 1000L))
 })
 
-test_that("reuse recomputes when the NRV years change", {
-  mod <- new.env()
-  aggComplete <- moduleFn(".aggComplete", mod)
-  writeRepDataset <- moduleFn(".writeRepDataset", mod)
-  ## the producers' output is already tidy here
-  environment(writeRepDataset)$tidy_nrv_metrics <- function(x, ...) x
-  environment(writeRepDataset)$write_nrv_parquet <- nrvtools::write_nrv_parquet
-  root <- file.path(withr::local_tempdir(), "lw_x")
-  calls <- 0L
-  compute <- function(repID) {
-    calls <<- calls + 1L
-    data.frame(level = "landscape", class = NA_character_, id = NA_integer_, metric = "leadingProp",
-               value = 1, rep = repID, time = 700L, poly = "A", metric.1 = "Pine")
-  }
-  build <- function(years) {
-    writeRepDataset(root, "rep01", compute, reuse = TRUE, nrvYears = years)
-  }
-
-  build(c(700L, 800L))
-  expect_equal(calls, 1L)
-  expect_equal(readLines(file.path(root, "nrvYears.txt")), "700,800")
-  expect_true(aggComplete(root, "rep01", c(700L, 800L)))
-  build(c(700L, 800L)) ## same years: reused
-  expect_equal(calls, 1L)
-  expect_false(aggComplete(root, "rep01", 800L))
-  build(800L) ## the NRV years changed: recomputed, and restamped
-  expect_equal(calls, 2L)
-  expect_equal(readLines(file.path(root, "nrvYears.txt")), "800")
-  ## a dataset without a stamp (an earlier run's) is not reused when the NRV years are given
-  unlink(file.path(root, "nrvYears.txt"))
-  expect_false(aggComplete(root, "rep01", 800L))
-  ## no NRV years given: the stamp is not looked at
-  expect_true(aggComplete(root, "rep01"))
-})
-
 test_that("pm by-class figures pool the NRV years", {
   withr::local_package("SpaDES.core")
   mod <- new.env()
   sim <- SpaDES.core::simInit(paths = testPaths)
   aggRoot <- moduleFn(".nrvAggRoot", mod)
-  summarizeRepDataset <- moduleFn(".summarizeRepDataset", mod)
+  summarizeRepDataset <- moduleRepDataset(".summarizeRepDataset", mod)
   refCode <- LandWebUtils::refCodeFor("pm", "FMA")
   unlink(c(aggRoot(sim, refCode), aggRoot(sim, paste0(refCode, "_CC"))), recursive = TRUE)
   one <- function(r, time) {
@@ -191,7 +156,7 @@ test_that("lw pools only the NRV-year files, and stamps exactly those years", {
   sim <- list(studyAreaReporting = poly, reportingPolygons = list(A = poly))
   pars <- list(summaryPeriod = c(700L, 1000L), summaryInterval = 50L, nrvWindow = 0.3,
                ageClassCutOffs = 1, ageClasses = "a", patchDirections = 4L)
-  fileYear <- moduleFn(".fileYear", mod)
+  fileYear <- nrvtools::file_year
   lwm <- moduleFn("landWebMetrics", mod)
   e <- environment(lwm)
   e$P <- function(sim, ...) pars
@@ -199,7 +164,6 @@ test_that("lw pools only the NRV-year files, and stamps exactly those years", {
   environment(nrvPeriod)$P <- e$P
   e$.nrvPeriod <- nrvPeriod
   e$default_landweb_metrics <- function() list()
-  e$.cropToStudyArea <- function(x, y) x
   e$.nrvAggRoot <- function(sim, refCode) file.path(root, "_aggregates", refCode)
   e$.fillLeadingZeros <- function(roots) NULL
   e$.summarizeRepDataset <- function(root, id_cols = NULL, perReplicate = FALSE) NULL
@@ -213,10 +177,8 @@ test_that("lw pools only the NRV-year files, and stamps exactly those years", {
     data.frame(level = "landscape", class = NA_character_, id = NA_integer_, metric = "leadingProp",
                value = 1, rep = "x", time = 700L, poly = "A", metric.1 = "Pine")
   }
-  wrd <- moduleFn(".writeRepDataset", mod)
-  environment(wrd)$tidy_nrv_metrics <- function(x, ...) x
-  environment(wrd)$write_nrv_parquet <- nrvtools::write_nrv_parquet
-  e$.writeRepDataset <- wrd
+  ## the stubbed producer's rows are already tidy
+  testthat::local_mocked_bindings(tidy_nrv_metrics = function(x, ...) x, .package = "nrvtools")
 
   suppressMessages(lwm(sim))
 

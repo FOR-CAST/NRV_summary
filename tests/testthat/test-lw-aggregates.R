@@ -87,7 +87,7 @@ new_shares <- function() {
 
 test_that("each subregion with leading forest gets one share-of-forest figure", {
   leadingShareFigTasks <- moduleFn(".leadingShareFigTasks", new.env())
-  vegTypeLabels <- moduleFn(".vegTypeLabels", new.env())
+  vegTypeLabels <- nrvtools::veg_type_labels
   cc <- data.frame(poly = c("A", "B", "A"), class = "Old", metric.1 = "Pine",
                    metric = c("leadingShare", "leadingShare", "leadingProp"), value = 0.2)
   dir <- withr::local_tempdir()

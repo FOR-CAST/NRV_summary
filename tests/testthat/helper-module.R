@@ -24,6 +24,14 @@ moduleFn <- function(name, modEnv, keepSource = FALSE) {
   fn
 }
 
+## `.summarizeRepDataset` or `.buildRepDataset` with `mod` bound, and the `.recordParquet` they call: a module function
+## called by another is found in the namespace, where `mod` is not
+moduleRepDataset <- function(name, mod) {
+  fn <- moduleFn(name, mod)
+  environment(fn)$.recordParquet <- moduleFn(".recordParquet", mod)
+  fn
+}
+
 ## The objects of a small mode = "single" run: two species on a 2 x 2 landscape, with the year-0
 ## cohorts. `objects` is ready for simInit(); `cohortData` is a fresh copy each call.
 singleRunFixture <- function() {

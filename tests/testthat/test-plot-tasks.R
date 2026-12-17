@@ -38,7 +38,7 @@ new_pm_replicate <- function(r, time = 700L, areaMn = FALSE) {
 ## so that the replicate number nrvtools parses from them (`rep`) is NA.
 write_pm_aggregates <- function(sim, layer, mod, times = NULL, codes = FALSE, unnumbered = FALSE, ...) {
   aggRoot <- moduleFn(".nrvAggRoot", mod)
-  summarizeRepDataset <- moduleFn(".summarizeRepDataset", mod)
+  summarizeRepDataset <- moduleRepDataset(".summarizeRepDataset", mod)
   refCode <- LandWebUtils::refCodeFor("pm", layer)
   unlink(c(aggRoot(sim, refCode), aggRoot(sim, paste0(refCode, "_CC"))), recursive = TRUE)
   coded <- function(d) {
@@ -253,7 +253,7 @@ test_that("the figures name the metric and say what they show", {
 })
 
 test_that("the display names of vegetation types are LandWeb's group labels", {
-  vegTypeLabels <- moduleFn(".vegTypeLabels", new.env())
+  vegTypeLabels <- nrvtools::veg_type_labels
   expect_equal(
     vegTypeLabels(c("Bl_Spruce", "Wh_Spruce", "Doug_fir", "Decid", "Mixed", "Pice_mar", NA)),
     c("Bl Spruce", "Wh Spruce", "Doug fir", "Decid", "Mixed", "Pice mar", NA)
@@ -417,7 +417,7 @@ test_that("envelopeStyle defaults to ribbon: figures unchanged", {
   write_pm_aggregates(sim, "FMA", mod)
   figTasks <- moduleFn(".envelopeFigTasks", mod)
   lmTask <- figTasks(sim, "lm", "ANSR", ylab = "value")[[1]]
-  pmTask <- figTasks(sim, "pm", "FMA", classLabels = moduleFn(".vegTypeLabels", mod))[[1]]
+  pmTask <- figTasks(sim, "pm", "FMA", classLabels = nrvtools::veg_type_labels)[[1]]
 
   ## the layers and their data, recorded from the figures before envelopeStyle existed
   expect_equal(basename(lmTask$file), "Boreal ai_ribbon.png")
@@ -444,7 +444,7 @@ test_that("envelopeStyle defaults to ribbon: figures unchanged", {
   tasks <- plotRun(sim, mod, "ribbon")
   expect_setequal(basename(taskFiles(tasks)[vapply(tasks, function(t) t$plotter == "envelope", logical(1))]),
                   basename(taskFiles(figTasks(sim, "pm", "FMA",
-                                              classLabels = moduleFn(".vegTypeLabels", mod)))))
+                                              classLabels = nrvtools::veg_type_labels))))
   for (tk in tasks) {
     expect_null(tk$reps)
     expect_false(identical(tk$type, "lines"))
@@ -604,7 +604,7 @@ test_that("lm envelopes draw as lines too: the subregion figures and the per-met
                rep = r, time = d$time, poly = d$poly)
   }
   for (r in 1:3) nrvtools::write_nrv_parquet(one(r), root, sprintf("rep%02d", r))
-  mod[[refCode]] <- moduleFn(".summarizeRepDataset", mod)(root, perReplicate = TRUE)
+  mod[[refCode]] <- moduleRepDataset(".summarizeRepDataset", mod)(root, perReplicate = TRUE)
 
   tasks <- plotRun(sim, mod, "lines", events = "lm")
 
@@ -635,7 +635,7 @@ test_that("an unfaceted lines figure and a second page of lines draw", {
                rep = r, time = d$time, poly = d$poly)
   }
   for (r in 1:3) nrvtools::write_nrv_parquet(one(r), root, sprintf("rep%02d", r))
-  mod[[refCode]] <- moduleFn(".summarizeRepDataset", mod)(root, perReplicate = TRUE)
+  mod[[refCode]] <- moduleRepDataset(".summarizeRepDataset", mod)(root, perReplicate = TRUE)
 
   lines <- Filter(function(t) identical(t$type, "lines"), plotRun(sim, mod, "lines", events = "lm"))
   files <- basename(taskFiles(lines))

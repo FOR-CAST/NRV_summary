@@ -23,7 +23,7 @@ test_that("nrvWorkers starts min(nrvWorkers, replicates) workers, and restore un
 })
 
 test_that("while its workers are up, an event's own futures run in-line, and the caller's plan comes back", {
-  ## the replicates go to the workers directly (.clusterLapply()); a future started in the event (the
+  ## the replicates go to the workers directly (nrvtools::cluster_lapply()); a future started in the event (the
   ## current condition's per-year futures) would send the calls on the stack, the simList among them
   skip_if_not(parallelly::supportsMulticore(), "multicore futures not supported here")
   old <- future::plan(future::multicore, workers = 2L)

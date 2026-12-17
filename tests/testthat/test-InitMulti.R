@@ -88,6 +88,38 @@ test_that("rep01 folders, no outputsDF: all reps found", {
   expect_length(m$cd, 3L * length(yrs))
 })
 
+test_that("InitMulti publishes the replicates' files and the year-0 maps as outputs", {
+  root <- withr::local_tempdir()
+  out <- file.path(root, "mainSim")
+  files <- unlist(lapply(file.path(out, sprintf("rep%02d", 1:2)), expectedRepFiles))
+  tsf <- file.path(out, sprintf("rep%02d", 1:2), "rstTimeSinceFire_year0700.tif") ## burnSummaries' output, in some replicates only
+  touchFiles(c(files, tsf[1]))
+
+  sim <- runInit(initMultiSim(root, reps = 1:2))
+  m <- modOf(sim)
+
+  ## one row per file the analyses read, of the analysis years
+  rf <- sim$nrvReplicateFiles
+  expect_s3_class(rf, "data.frame")
+  expect_identical(names(rf), c("rep", "year", "kind", "file"))
+  expect_setequal(rf$kind, c("standAgeMap", "vegTypeMap", "pixelGroupMap", "cohortData", "rstTimeSinceFire"))
+  expect_identical(rf$file[rf$kind == "standAgeMap"], m$sam)
+  expect_identical(rf$file[rf$kind == "vegTypeMap"], m$vtm)
+  expect_identical(rf$file[rf$kind == "pixelGroupMap"], m$pgm)
+  expect_identical(rf$file[rf$kind == "cohortData"], m$cd)
+  expect_identical(rf$file[rf$kind == "rstTimeSinceFire"], tsf[1]) ## only the file that exists
+  expect_identical(rf$rep[rf$kind == "vegTypeMap"], rep(c("rep01", "rep02"), each = length(yrs)))
+  expect_identical(rf$year[rf$kind == "vegTypeMap"], rep(as.integer(yrs), 2L))
+  expect_identical(rf$year, nrvtools::file_year(rf$file))
+  expect_false(anyNA(rf$file))
+
+  ## the year-0 maps the analyses read, and the folder they come from
+  cc <- sim$nrvCurrentCondition
+  expect_identical(cc, list(standAgeMap = m$fsam0, vegTypeMap = m$fvtm0, rstTimeSinceFire = m$ftsf0,
+                            repDir = unname(m$rep1Dir)))
+  expect_identical(cc$vegTypeMap, file.path(out, "rep01", "vegTypeMap_year0000.tif"))
+})
+
 test_that("rep1 folders listed in outputsDF", {
   root <- withr::local_tempdir()
   ## the replicates are outside outputPath(), and the last year is registered twice
@@ -290,7 +322,7 @@ test_that("files listed out of order are paired by replicate and year", {
   expect_false(identical(shuffled, sort(files)))
 
   m <- modOf(runInit(initMultiSim(root, reps = 1:2, outputsFiles = shuffled)))
-  byRep <- moduleFn(".filesByRep", new.env())
+  byRep <- nrvtools::files_by_rep
   yearsByRep <- function(f) lapply(byRep(f), function(x) sub(".*_year(\\d+)\\..*", "\\1", x))
   expect_identical(yearsByRep(m$vtm), list(rep1 = c("0700", "1000"), rep2 = c("0700", "1000")))
   expect_identical(yearsByRep(m$vtm), yearsByRep(m$sam))
@@ -530,41 +562,6 @@ test_that("a part file the outputsDF lists but that is not on disk is not taken:
   expect_match(grep("both formats", r$warnings, value = TRUE), "3 replicate-year(s)", fixed = TRUE)
 })
 
-test_that(".cohortFile pairs the files of a folder and year, whatever the year's padding", {
-  cohortFile <- moduleFn(".cohortFile", new.env())
-  rep1 <- file.path("o", "rep01")
-  rep2 <- file.path("o", "rep02")
-  built <- "cohortData_year0700.qs2"
-  padded <- file.path(rep1, "cohortData_year700.qs2")
-  ## a file padded differently beside the pixelGroupMap of that year
-  expect_identical(cohortFile(rep1, 700L, built, files = padded), padded)
-  ## its replicate folder counts: another folder's file of that year is not taken
-  other <- file.path(rep2, "cohortData_year700.qs2")
-  expect_identical(cohortFile(rep1, 700L, built, files = other), file.path(rep1, built))
-  expect_identical(cohortFile(c(rep1, rep2), c(700L, 700L), c(built, built), files = c(padded, other)),
-                   c(padded, other))
-  ## another year's is not either
-  expect_identical(cohortFile(rep1, 1000L, "cohortData_year1000.qs2", files = padded),
-                   file.path(rep1, "cohortData_year1000.qs2"))
-  ## the file named as the caller names it is kept when it is among them
-  ## (the other candidate sorts before it, so taking the first by name would give that one)
-  exact <- file.path(rep1, built)
-  early <- file.path(rep1, "cohortData_year00700.qs2")
-  expect_true(early < exact)
-  expect_identical(cohortFile(rep1, 700L, built, files = c(early, exact)), exact)
-  ## none named so: the first by name
-  expect_identical(cohortFile(rep1, 700L, built, files = c(padded, early)), early)
-  ## without candidates, the path is built as before
-  expect_identical(cohortFile(rep1, 700L, built), file.path(rep1, built))
-  ## the part file wins over a .qs2 of any padding, when it exists and is a candidate
-  root <- withr::local_tempdir()
-  r1 <- file.path(root, "rep01")
-  pq <- touchFiles(cohortFiles(r1, 700, "parquet"))
-  qs <- touchFiles(file.path(r1, "cohortData_year700.qs2"))
-  expect_identical(cohortFile(r1, 700L, built, files = c(qs, pq)), pq)
-  expect_identical(cohortFile(r1, 700L, built, files = qs), qs)
-})
-
 test_that("InitMulti pairs a cohort file padded differently from its pixelGroupMap", {
   root <- withr::local_tempdir()
   out <- file.path(root, "mainSim")
@@ -574,7 +571,7 @@ test_that("InitMulti pairs a cohort file padded differently from its pixelGroupM
   touchFiles(files)
   m <- modOf(runInit(initMultiSim(root, reps = 1:2, events = c("lm", "pm", "bc"))))
   expect_identical(m$cd, file.path(rep(reps, each = 2L), c("cohortData_year700.qs2", "cohortData_year1000.qs2")))
-  fileYear <- moduleFn(".fileYear", new.env())
+  fileYear <- nrvtools::file_year
   expect_identical(fileYear(m$cd), fileYear(m$pgm))
 })
 
@@ -665,7 +662,7 @@ test_that("LandWeb's four-digit years select the files they did, beside files of
   expect_identical(m$fsam0, file.path(rep1, "standAgeMap_year0000.tif"))
   expect_identical(m$ftsf0, file.path(rep1, "rstTimeSinceFire_year0000.tif"))
   ## the expected files: each the four-digit one (a sole other-padded file of a year would be taken instead)
-  repYearFile <- moduleFn(".repYearFile", new.env())
+  repYearFile <- nrvtools::rep_year_file
   found <- c(four, other)
   for (p in c("pixelGroupMap", "standAgeMap", "vegTypeMap")) {
     expect_identical(repYearFile(rep1, yrs, p, "tif", found, 4L), file.path(rep1, sprintf("%s_year%04d.tif", p, yrs)))
@@ -783,7 +780,7 @@ test_that("bc's current-condition seral map is the first; the replicates' of yea
                      "pixelGroupMap_year500.tif", "pixelGroupMap_year500.tif"))
   ssm <- sub("pixelGroupMap(_year[0-9]+)\\.tif$", "seralStageMap-sieve2\\1.tif", pgm) ## as the sieve names them
   expect_identical(split(ssm, pgm), list(cc = ssm[1], reps = ssm[4:5]))
-  expect_identical(moduleFn(".fileYear", new.env())(ssm), c(0L, 0L, 0L, 500L, 500L))
+  expect_identical(nrvtools::file_year(ssm), c(0L, 0L, 0L, 500L, 500L))
   expect_identical(split(ssm[c(1, 4, 5)], pgm[c(1, 4, 5)]), list(cc = ssm[1], reps = ssm[4:5]))
   ## named, as the sieve's vapply() names them
   named <- stats::setNames(ssm, sub("-sieve2", "", ssm))

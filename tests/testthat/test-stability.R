@@ -176,16 +176,6 @@ test_that("init warns, and does not stop, when stability is asked for with too s
   expect_false(any(grepl("fewer than 3 summary times", w)))
 })
 
-test_that(".pages splits the series ids into pages of at most perPage", {
-  pages <- moduleFn(".pages", new.env())
-  p <- pages(1:210)
-  expect_length(p, 18L)
-  expect_identical(sort(unlist(p)), 1:210)
-  expect_length(p[[18L]], 6L)
-  expect_identical(pages(1:13)[[2L]], 13L)
-  expect_identical(pages(character(0)), list())
-})
-
 test_that("a page draws only its own series, in a facet_wrap, with the median in bold", {
   panels <- moduleFn(".stabilityPanels", new.env())
   d <- data.frame(kind = "burn", layer = "a", poly = "a", level = "landscape", class = NA, metric = "m",
@@ -483,7 +473,6 @@ test_that("an overview with no comparable metric draws nothing and stability.csv
 
 test_that("pm class names in the panels go through the vegetation-type labels", {
   panels <- moduleFn(".stabilityPanels", new.env())
-  environment(panels)$.vegTypeLabels <- function(x) gsub("_", " ", x, fixed = TRUE)
   d <- data.frame(kind = "pm", layer = "A", poly = "A", level = "class", class = c("Bl_Spruce", "Pine"),
                   metric = "area_mn", rep = 1L, time = rep(1:2, each = 2), value = 1:4)
   flags <- stats::setNames(rep("stable", 2L), unique(moduleFn(".stabilityId", new.env())(d)))

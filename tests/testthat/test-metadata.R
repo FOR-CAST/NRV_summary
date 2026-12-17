@@ -36,13 +36,13 @@ test_that("inputs are the expected names and classes", {
   )
 })
 
-test_that("the module declares no output objects", {
-  ## By design, not by omission: NRV_summary is a post-processing module. Everything it
-  ## produces -- the per-refCode parquet aggregates, the envelope CSVs and the figures --
-  ## is written to `outputPath(sim)`, and nothing is handed back through the simList. A
-  ## `createsOutput()` appearing here would be a real change in how it is consumed.
+test_that("the module declares the two outputs that publish what InitMulti() found", {
+  ## NRV_summary is a post-processing module: its results are files under `outputPath(sim)`. Two objects are handed
+  ## back through the simList, for a module that runs after it (see test-InitMulti.R).
   md <- SpaDES.core::moduleMetadata(module = moduleName, path = modulePath)
-  expect_equal(NROW(md$outputObjects), 0L)
+  expect_setequal(md$outputObjects$objectName, c("nrvReplicateFiles", "nrvCurrentCondition"))
+  expect_identical(md$outputObjects$objectClass[match(c("nrvReplicateFiles", "nrvCurrentCondition"),
+                                                       md$outputObjects$objectName)], c("data.frame", "list"))
 })
 
 test_that("parameters are the expected names", {

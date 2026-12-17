@@ -48,7 +48,7 @@ test_that("the figure is one panel, with the metrics as rows coloured by positio
   expect_s3_class(gg$facet, "FacetNull")
   expect_equal(length(unique(b$layout$layout$PANEL)), 1L)
   expect_identical(gg$labels$x, ccFn(".ccAllXlab"))
-  expect_true(all(unname(ccFn(".positionColour")) %in% unlist(lapply(b$data, function(l) l$colour)))) ## inside, below, above
+  expect_true(all(unname(nrvtools::position_colour()) %in% unlist(lapply(b$data, function(l) l$colour)))) ## inside, below, above
 })
 
 test_that("each group's comparison is recorded with its layer and label, for the combined figure", {
@@ -173,9 +173,9 @@ test_that("the overview's tick label is the shared one", {
   cc <- data.frame(poly = "ELF", metric = "ai", mean = 11)
   env <- data.frame(time = c(100, 200), poly = "ELF", metric = "ai", mean = 10, min = 8, max = 12)
   d <- ccFn(".ccOverviewData", env, cc, c(100, 200))
-  g1 <- ggplot2::ggplot_build(ccFn(".currentConditionOverview", d))
+  g1 <- ggplot2::ggplot_build(nrvtools::current_condition_overview(d))
   g2 <- ggplot2::ggplot_build(ccFn(".currentConditionAll", ccFn(".currentConditionAllData", cmpRows())))
-  lab <- ccFn(".nrvMidLabel")
+  lab <- nrvtools::nrv_mid_label()
   expect_identical(g1$plot$scales$get_scales("shape")$get_labels(), lab)
   expect_identical(g2$plot$scales$get_scales("shape")$get_labels(), lab)
 })

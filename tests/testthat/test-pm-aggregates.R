@@ -68,7 +68,7 @@ test_that("a patch metric's envelope spans the replicates' means over their patc
   mod$ppFiles <- character(0)
   sim <- SpaDES.core::simInit(paths = testPaths)
   aggRoot <- moduleFn(".nrvAggRoot", mod)
-  summarizeRepDataset <- moduleFn(".summarizeRepDataset", mod)
+  summarizeRepDataset <- moduleRepDataset(".summarizeRepDataset", mod)
   root <- aggRoot(sim, "pm_perrep")
   unlink(root, recursive = TRUE)
   ## replicate r: patches of 1, 2 and 9 ha times r, and one patch whose age is undefined
