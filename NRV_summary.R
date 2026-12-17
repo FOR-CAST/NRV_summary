@@ -43,7 +43,9 @@ defineModule(sim, list(
     ## 0.5.0, not 0.4.0: read_cohort_data() reads the cohortData of either format, .qs2 or parquet (#1).
     ## 0.5.2, not 0.5.0: patchStats() (the pm event) masks the vegetation-type map by the flammable map, as it does the
     ## stand-age map.
-    "FOR-CAST/nrvtools (>= 0.5.2)",
+    ## 0.5.2.9001, not 0.5.2: the helpers NRV_summary shares with other modules (file_year(), cohort_file(),
+    ## write_rep_dataset(), mask_cc(), current_condition_overview(), ...) are exported from nrvtools.
+    "FOR-CAST/nrvtools (>= 0.5.2.9001)",
     "PredictiveEcology/pemisc@development (>= 0.0.4.9016)",
     ## 3.2.1.9077, not 3.2.1.9057: InitMulti keeps the names dirnamesFromSet() gives its result, the
     ## replicate ids ("rep01" is named "1"; PredictiveEcology/SpaDES.core#543), in mod$allReps and mod$rep1Dir,
@@ -281,7 +283,19 @@ defineModule(sim, list(
                               "masked to it and the annual series counts its pixels; in mode 'multi' the reporting",
                               "polygons are cut to it and the `st` event counts its pixels."))
   ),
-  outputObjects = SpaDES.core:::._outputObjectsDF()
+  outputObjects = bindrows(
+    createsOutput("nrvReplicateFiles", "data.frame",
+                  desc = paste("(mode = 'multi') the saved files of the analysis years, one row per file, with columns",
+                               "`rep` (the replicate's folder name), `year`, `kind` (standAgeMap, vegTypeMap,",
+                               "pixelGroupMap, cohortData or rstTimeSinceFire) and `file` (path). The vegTypeMap",
+                               "files are those the analyses read (the reporting-group maps with `sppEquivColReporting`).",
+                               "cohortData is of either format. rstTimeSinceFire is listed where the file exists.")),
+    createsOutput("nrvCurrentCondition", "list",
+                  desc = paste("(mode = 'multi') the year-0 current-condition maps, as the analyses read them (with",
+                               "urban pixels removed when `LandTypeCC_reporting` is given): a named list of the paths",
+                               "`standAgeMap`, `vegTypeMap` and `rstTimeSinceFire`, and `repDir`, the folder of the",
+                               "first replicate they come from."))
+  )
 ))
 
 ## event types
@@ -368,8 +382,8 @@ doEvent.NRV_summary <- function(sim, eventTime, eventType) {
         stopifnot(!is.null(sim$reportingPolygons))
 
         ## reuse complete _aggregates parquet datasets (skip the ~2h landscape-metric recompute) so
-        ## the postprocess events can iterate on plots/CSVs; read by .buildRepDataset() (process-local).
-        options(NRV_summary.reuseAggregates = isTRUE(P(sim)$reuseAggregates))
+        ## the postprocess events can iterate on plots/CSVs; read by nrvtools::write_rep_dataset() (process-local).
+        options(nrvtools.reuseAggregates = isTRUE(P(sim)$reuseAggregates))
 
         .checkPostprocessEvents(P(sim)$postprocessEvents)
         sim <- InitMulti(sim)
@@ -623,9 +637,9 @@ InitMulti <- function(sim) {
   ## simTimes unset (NA): take the run's start and end. A given simTimes is kept as is.
   P(sim)$simTimes <- SpaDES.core::resolveSimYears(P(sim)$simTimes, sim)
   ## the year in a name built here has the digits of the last year, as mode 'single' pads it; a file found is chosen by
-  ## its folder and year, however its year is padded (see .repYearFile())
+  ## its folder and year, however its year is padded (see nrvtools::rep_year_file())
   padL <- ceiling(log10(P(sim)$simTimes[2] + 1))
-  repYearFile <- function(d, year, prefix) .repYearFile(d, year, prefix, "tif", files, padL)
+  repYearFile <- function(d, year, prefix) nrvtools::rep_year_file(d, year, prefix, "tif", files, padL)
 
   ## all reps have same flammable map. Only the pm and bc events read it: when either will run, it is taken from the
   ## files found (repFiles() stops, naming it, when the first replicate's folder has none), else its path is built
@@ -639,7 +653,7 @@ InitMulti <- function(sim) {
   ## the CC snapshot needs no regeneration from speciesLayers / no "CC SAM" input,
   ## and no write-before-read ordering between the landscape + patch metric events.
   ## These three are chosen from the files found when they are among them, and are built otherwise, not required as
-  ## the flammable map is: the urban mask below (.maskCC()) and the per-class figures (.byClassFigTasks()) allow a
+  ## the flammable map is: the urban mask below (nrvtools::mask_cc()) and the per-class figures (.byClassFigTasks()) allow a
   ## missing one, and time since fire is optional (see below).
   mod$fvtm0 <- repYearFile(mod$rep1Dir, P(sim)$simTimes[1], "vegTypeMap")
   mod$fsam0 <- repYearFile(mod$rep1Dir, P(sim)$simTimes[1], "standAgeMap")
@@ -659,7 +673,7 @@ InitMulti <- function(sim) {
   ## pre-industrial landscape, the marker is today's, and that difference IS the land-conversion
   ## component of the departure.
   fvtm0src <- mod$fvtm0 ## the species-level year-0 map, before the urban mask (see below)
-  urbanMask <- .urbanMask(sim$LandTypeCC_reporting)
+  urbanMask <- nrvtools::urban_mask(sim$LandTypeCC_reporting)
   if (is.null(urbanMask)) {
     ## do not fail silently: a missing layer here would look identical to "no urban present".
     warning("NRV_summary: `LandTypeCC_reporting` is absent; current-condition metrics will ",
@@ -667,36 +681,36 @@ InitMulti <- function(sim) {
             call. = FALSE)
   } else {
     ccDir <- checkPath(file.path(outputPath(sim), "_cc"), create = TRUE)
-    mod$fvtm0 <- .maskCC(mod$fvtm0, urbanMask, ccDir)
-    mod$fsam0 <- .maskCC(mod$fsam0, urbanMask, ccDir)
-    mod$ftsf0 <- .maskCC(mod$ftsf0, urbanMask, ccDir)
+    mod$fvtm0 <- nrvtools::mask_cc(mod$fvtm0, urbanMask, ccDir)
+    mod$fsam0 <- nrvtools::mask_cc(mod$fsam0, urbanMask, ccDir)
+    mod$ftsf0 <- nrvtools::mask_cc(mod$ftsf0, urbanMask, ccDir)
   }
 
   ## the name and type filters read the file name, not the folders above it; a cohort part file
   ## (`<rep>/cohortData/year=<YYYY>/part-0.parquet`) is known by its two folders as well
-  cdpgm <- files[.isCohortQs2(files) | .isCohortPart(files) | grepl("pixelGroupMap", basename(files))]
+  cdpgm <- files[nrvtools::is_cohort_qs2(files) | nrvtools::is_cohort_part(files) | grepl("pixelGroupMap", basename(files))]
   cdpgm <- cdpgm[.inReps(cdpgm, allReps) & .inYears(cdpgm, mod$analysesOutputsTimes)]
 
   ## the replicates' cohort files of every year, in either format, that are on disk: each site that reads cohorts
-  ## chooses from these (see .cohortFile()), so all read the same file of a replicate-year. With outputsDF, those it
+  ## chooses from these (see nrvtools::cohort_file()), so all read the same file of a replicate-year. With outputsDF, those it
   ## lists.
-  repYear <- function(f) paste(.repFolder(f), .fileYear(f))
-  mod$cohortFiles <- files[(.isCohortQs2(files) | .isCohortPart(files)) & .inReps(files, allReps)]
+  repYear <- function(f) paste(nrvtools::rep_folder(f), nrvtools::file_year(f))
+  mod$cohortFiles <- files[(nrvtools::is_cohort_qs2(files) | nrvtools::is_cohort_part(files)) & .inReps(files, allReps)]
   mod$cohortFiles <- mod$cohortFiles[file.exists(mod$cohortFiles)]
-  isPart <- .isCohortPart(mod$cohortFiles)
+  isPart <- nrvtools::is_cohort_part(mod$cohortFiles)
   both <- isPart & repYear(mod$cohortFiles) %in% repYear(mod$cohortFiles[!isPart])
   if (any(both)) {
     warning("NRV_summary: ", sum(both), " replicate-year(s) with cohortData in both formats; the parquet file is ",
             "read and the .qs2 left as it is:\n", paste(utils::head(mod$cohortFiles[both], 3L), collapse = "\n"),
             if (sum(both) > 3L) "\n...", call. = FALSE)
   }
-  ## several .qs2 files of one folder and year (padded differently): .cohortFile() takes the one padded as mode
+  ## several .qs2 files of one folder and year (padded differently): nrvtools::cohort_file() takes the one padded as mode
   ## 'single' pads it (`padL` digits) if there is one, else the first by name
   qsFiles <- mod$cohortFiles[!isPart]
   dupQs <- qsFiles[repYear(qsFiles) %in% repYear(qsFiles)[duplicated(repYear(qsFiles))]]
   if (length(dupQs)) {
-    yr <- .fileYear(dupQs)
-    used <- unique(.cohortFile(.repFolder(dupQs), yr, .yearFileName("cohortData", yr, "qs2", padL),
+    yr <- nrvtools::file_year(dupQs)
+    used <- unique(nrvtools::cohort_file(nrvtools::rep_folder(dupQs), yr, nrvtools::year_file_name("cohortData", yr, "qs2", padL),
                                files = mod$cohortFiles))
     warning("NRV_summary: ", length(used), " replicate-year(s) with several .qs2 cohortData files:\n",
             paste(utils::head(dupQs, 6L), collapse = "\n"), if (length(dupQs) > 6L) "\n...",
@@ -728,12 +742,12 @@ InitMulti <- function(sim) {
 
   dirsExpected <- repDirs
   ## each the file found of the folder and year, however its year is padded, else (missing) the name mode 'single' gives
-  ## it (see .repYearFile())
+  ## it (see nrvtools::rep_year_file())
   filesExpected <- as.character(sapply(dirsExpected, function(d) {
     yrs <- mod$analysesOutputsTimes
     c(
-      ## either format: the part file when one was found, else the .qs2 (see .cohortFile())
-      .cohortFile(d, yrs, .yearFileName("cohortData", yrs, "qs2", padL), files = mod$cohortFiles),
+      ## either format: the part file when one was found, else the .qs2 (see nrvtools::cohort_file())
+      nrvtools::cohort_file(d, yrs, nrvtools::year_file_name("cohortData", yrs, "qs2", padL), files = mod$cohortFiles),
       repYearFile(d, yrs, "pixelGroupMap"),
       repYearFile(d, yrs, "standAgeMap"),
       repYearFile(d, yrs, "vegTypeMap")
@@ -747,7 +761,7 @@ InitMulti <- function(sim) {
     stop(
       sum(!filesNeeded$exists),
       " simulation files appear to be missing:\n",
-      paste(.cohortCandidates(missing), collapse = "\n") ## a cohort file in either format: both named
+      paste(nrvtools::cohort_candidates(missing), collapse = "\n") ## a cohort file in either format: both named
     )
   }
 
@@ -770,9 +784,9 @@ InitMulti <- function(sim) {
   mod$vtmTimeSeries <- mod$vtmTimeSeries[.inYears(mod$vtmTimeSeries, P(sim)$timeSeriesTimes)]
 
   ## cohortData and pixelGroupMap files: for each pixelGroupMap, in its place, the cohort file of the same folder and
-  ## year (the BC seral maps pair them by position), chosen by .cohortFile() as everywhere else; NA where there is none
+  ## year (the BC seral maps pair them by position), chosen by nrvtools::cohort_file() as everywhere else; NA where there is none
   mod$pgm <- cdpgm[grepl("pixelGroupMap", basename(cdpgm))]
-  mod$cd <- .cohortFile(dirname(mod$pgm), .fileYear(mod$pgm),
+  mod$cd <- nrvtools::cohort_file(dirname(mod$pgm), nrvtools::file_year(mod$pgm),
                         sub("^pixelGroupMap(_year[0-9]+)\\.tif$", "cohortData\\1.qs2", basename(mod$pgm)),
                         files = mod$cohortFiles)
   mod$cd[!mod$cd %in% mod$cohortFiles] <- NA_character_
@@ -800,13 +814,27 @@ InitMulti <- function(sim) {
     mod$vtm <- maps[-1L]
     mod$fvtm0 <- maps[[1L]]
     if (!is.null(urbanMask)) {
-      mod$fvtm0 <- .maskCC(maps[[1L]], urbanMask, file.path(.ppRoot(sim), "_reportingMaps", "_cc"))
+      mod$fvtm0 <- nrvtools::mask_cc(maps[[1L]], urbanMask, file.path(.ppRoot(sim), "_reportingMaps", "_cc"))
     }
     mod$ppFiles <- c(mod$ppFiles, maps, mod$fvtm0)
   }
 
   ## extract the reporting polygons to run the analyses on
   mod$rptPolyNames <- names(sim$reportingPolygons)
+
+  ## publish what was built, for modules that run after this one: the replicates' files of the analysis years, and the
+  ## year-0 current-condition maps (this module keeps reading them from `mod`)
+  files <- list(standAgeMap = mod$sam, vegTypeMap = mod$vtm, pixelGroupMap = mod$pgm, cohortData = mod$cd,
+                rstTimeSinceFire = mod$tsf[file.exists(mod$tsf)])
+  files <- lapply(files, function(f) as.character(f[!is.na(f)]))
+  sim$nrvReplicateFiles <- data.frame(
+    rep = basename(nrvtools::rep_folder(unlist(files, use.names = FALSE))),
+    year = nrvtools::file_year(unlist(files, use.names = FALSE)),
+    kind = rep(names(files), lengths(files)),
+    file = unlist(files, use.names = FALSE)
+  )
+  sim$nrvCurrentCondition <- list(standAgeMap = mod$fsam0, vegTypeMap = mod$fvtm0, rstTimeSinceFire = mod$ftsf0,
+                                  repDir = unname(mod$rep1Dir))
 
   # ! ----- STOP EDITING ----- ! #
 
@@ -829,40 +857,6 @@ InitMulti <- function(sim) {
 ## `outputPath(sim)` (= outputs/<studyArea>/mainSim). `figures/` and `csv/` mirror the same
 ## `<kind>/<layer>/` sub-structure (kind = lm/pm/boxplots/histograms/...; layer = the full
 ## reporting-polygon-layer name), so a human can find a figure and its data side by side.
-
-## The urban mask of the current condition: NA where `LandTypeCC_reporting` (`ccrep`) is urban (class 17 of the 2020
-## Land Cover of Canada), 1 elsewhere; NULL without the layer, of which InitMulti() warns. InitMulti() masks the year-0
-## maps by it, and the bc event its year-0 seral map (see .maskCC()).
-.urbanMask <- function(ccrep) {
-  if (is.null(ccrep)) {
-    return(NULL)
-  }
-  terra::ifel(ccrep == 17L, NA, 1L)
-}
-
-## Mask a year-0 current-condition raster by `urbanMask` (NA where urban) and write it under
-## `ccDir`, returning the new path. Returns the ORIGINAL path unchanged if the source is missing or
-## the geometries do not line up, so a grid mismatch degrades to "uncorrected" loudly rather than
-## producing a silently wrong current-condition value.
-##
-## The copy keeps the source's `<rep>/<prefix>_year<YYYY>.tif` tail (`<ccDir>/rep01/vegTypeMap_year0000.tif`):
-## nrvtools labels every per-map result from that path and errors on anything else, so the
-## `_cc/cc_vegTypeMap.tif` name this used to write stopped the lm/pm summaries the first time the
-## correction actually ran.
-.maskCC <- function(f, urbanMask, ccDir) {
-  if (!file.exists(f)) return(f)
-  outFile <- file.path(ccDir, basename(dirname(f)), basename(f))
-  dir.create(dirname(outFile), recursive = TRUE, showWarnings = FALSE)
-  r <- terra::rast(f)
-  if (!isTRUE(terra::compareGeom(r, urbanMask, stopOnError = FALSE))) {
-    warning("NRV_summary: current-condition layer does not match ", basename(f),
-            "; leaving it uncorrected (urban will count as forest).", call. = FALSE)
-    return(f)
-  }
-  terra::mask(r, urbanMask, filename = outFile, overwrite = TRUE,
-              wopt = list(datatype = terra::datatype(r)))
-  outFile
-}
 
 ## The current condition's (year 0's) stand-age map: the age layer `standAgeMap` (e.g.
 ## Biomass_borealDataPrep's, on its larger grid) cropped to the grid of `cohortAge`, the map
@@ -970,20 +964,20 @@ InitMulti <- function(sim) {
 }
 
 ## Rebuild species-level vegetation-type maps (`<dir>/<rep>/vegTypeMap_year<YYYY>.tif`) by reporting
-## group, from the cohortData (either format; see .cohortFile()) and pixelGroupMap saved beside each. Written to
+## group, from the cohortData (either format; see nrvtools::cohort_file()) and pixelGroupMap saved beside each. Written to
 ## `<outRoot>/<rep>/vegTypeMap_year<YYYY>.tif`, keeping the `<rep>/<prefix>_year<YYYY>` tail nrvtools
 ## labels its results from; `outRoot` is cleared first. Returns the new paths in the order of `vtm`.
-## `cohortFiles`: the cohort files to choose from (InitMulti()'s mod$cohortFiles; see .cohortFile()).
+## `cohortFiles`: the cohort files to choose from (InitMulti()'s mod$cohortFiles; see nrvtools::cohort_file()).
 .buildReportingVegTypeMaps <- function(vtm, outRoot, grp, colors, vegLeadingProportion, mixedType,
                                        cohortFiles = NULL) {
   stopifnot(all(grepl("^vegTypeMap_year[0-9]+\\.tif$", basename(vtm))))
-  cd <- .cohortFile(dirname(vtm), .fileYear(vtm),
+  cd <- nrvtools::cohort_file(dirname(vtm), nrvtools::file_year(vtm),
                     sub("^vegTypeMap(_year[0-9]+)\\.tif$", "cohortData\\1.qs2", basename(vtm)), files = cohortFiles)
   pgm <- file.path(dirname(vtm), sub("^vegTypeMap", "pixelGroupMap", basename(vtm)))
   miss <- c(cd, pgm)[!file.exists(c(cd, pgm))]
   if (length(miss)) {
     stop("NRV_summary: cannot build the reporting-group maps; missing:\n",
-         paste(.cohortCandidates(miss), collapse = "\n"), call. = FALSE)
+         paste(nrvtools::cohort_candidates(miss), collapse = "\n"), call. = FALSE)
   }
   out <- file.path(outRoot, basename(dirname(vtm)), basename(vtm))
   unlink(outRoot, recursive = TRUE)
@@ -994,30 +988,6 @@ InitMulti <- function(sim) {
     terra::writeRaster(m, out[i], datatype = "INT1U", overwrite = TRUE) ## a few classes; keeps the colour table
   }
   out
-}
-
-## Clip reporting polygons to the study area.
-##
-## terra::crop(), NOT sf::st_crop(): st_crop() clips to the study area's BOUNDING BOX, so for a
-## non-rectangular study area it keeps polygon area lying outside it. Clipping ANSR by the
-## WF_Hinton FMA gives 15,428 km2 / 23 features by bbox versus 9,594 km2 / 22 by geometry -- a 61%
-## overstatement that every per-reporting-polygon metric would inherit. terra::crop() intersects
-## GEOMETRY, and as a side benefit does not emit sf's "attribute variables are assumed to be
-## spatially constant" warning (138 per summaries run); the attributes here are labels (Name), so
-## there was never anything to re-apportion.
-##
-## Returns sf: callers index the result as a data frame (`rptPoly[[col]]`, `rptPoly[cond, ]`), and
-## `[[` on a SpatVector returns a one-column data.frame rather than a vector.
-.cropToStudyArea <- function(x, y) {
-  ## vect() errors on SpatVector input, so only convert what is not already one.
-  xv <- if (inherits(x, "SpatVector")) x else terra::vect(x)
-  yv <- if (inherits(y, "SpatVector")) y else terra::vect(y)
-  ## a CRS mismatch makes terra::crop() return an empty SpatVector rather than erroring, which
-  ## downstream reads as "this layer has no polygons in the study area" -- reproject instead.
-  if (!terra::same.crs(xv, yv)) {
-    yv <- terra::project(yv, terra::crs(xv))
-  }
-  sf::st_as_sf(terra::crop(xv, yv))
 }
 
 ## Stop before any work if `postprocessEvents` asks for an event this module does not implement:
@@ -1110,148 +1080,25 @@ InitMulti <- function(sim) {
     return(character(0))
   }
   parts <- as.character(fs::dir_ls(cdDirs, recurse = 1, type = "file"))
-  parts[.isCohortPart(parts)]
-}
-
-## The year of each saved file, from the `_year<digits>.<ext>` of its name (NA for a name without one), or,
-## for a file named `part-0.parquet` in a folder named `year=<digits>` (a cohort part file), from that folder.
-## No other folder is read, so digits in a folder name are never taken for a year.
-.fileYear <- function(files) {
-  files <- as.character(files)
-  b <- basename(files)
-  pat <- "^.*_year([0-9]+)\\.[^.]*$"
-  yr <- as.integer(ifelse(grepl(pat, b), sub(pat, "\\1", b), NA))
-  part <- b %in% "part-0.parquet" & grepl("^year=[0-9]+$", basename(dirname(files)))
-  yr[part] <- as.integer(sub("^year=", "", basename(dirname(files[part]))))
-  yr
-}
-
-## TRUE for each cohortData file of the .qs2 layout, `cohortData_year<digits>.qs2` (runs before 2.0.0.9046,
-## and `cohortDataFormat = "qs2"`)
-.isCohortQs2 <- function(files) {
-  grepl("^cohortData_year[0-9]+\\.qs2$", basename(as.character(files)))
-}
-
-## TRUE for each cohortData part file of the parquet layout, `cohortData/year=<digits>/part-0.parquet`
-## (nrvtools::write_cohort_parquet()), by its name and its two folders
-.isCohortPart <- function(files) {
-  files <- as.character(files)
-  basename(files) %in% "part-0.parquet" & grepl("^year=[0-9]+$", basename(dirname(files))) &
-    basename(dirname(dirname(files))) %in% "cohortData"
-}
-
-## The replicate folder of each saved file: the folder it is in, or, for a cohort part file, the folder that
-## holds its cohortData folder
-.repFolder <- function(files) {
-  files <- as.character(files)
-  out <- dirname(files)
-  part <- .isCohortPart(files)
-  out[part] <- dirname(dirname(out[part]))
-  out
-}
-
-## The cohortData part file of replicate folder `repDir` and year `year`:
-## `<repDir>/cohortData/year=<YYYY>/part-0.parquet`, as nrvtools::write_cohort_parquet() names it
-.cohortPartPath <- function(repDir, year) {
-  file.path(repDir, "cohortData", sprintf("year=%04d", as.integer(year)), "part-0.parquet")
-}
-
-## The cohortData file of replicate folder `repDir` and year `year`, in either format: the part file (see
-## .cohortPartPath()) when there is one, else the .qs2 file of that year. With both, the part file. Without `files`,
-## the .qs2 is `<repDir>/<qs2>`, named as the caller names it. With `files` (mod$cohortFiles, the cohort files
-## InitMulti() found), the .qs2 is the one of `files` in the same replicate folder and of the same year, however the
-## year is padded (`cohortData_year700.qs2` goes with `pixelGroupMap_year0700.tif`): the one named as the caller
-## names it if it is among them, else the first by name (InitMulti() warns when there are several; see
-## .pickRepYearFile()). Only .qs2 files are matched this way; a part file is always the exact `year=<YYYY>` path, and
-## counts only if it is one of `files`: given an outputsDF, only a part file it lists. Where `files` has no .qs2 of
-## that folder and year, the answer is `<repDir>/<qs2>`. Every caller in mode 'multi' passes `files`, so all choose
-## the same file of a replicate-year.
-.cohortFile <- function(repDir, year, qs2, files = NULL) {
-  pq <- .cohortPartPath(repDir, year)
-  found <- file.exists(pq) & (is.null(files) | pq %in% files)
-  out <- file.path(repDir, qs2)
-  if (!is.null(files) && length(files)) {
-    out <- .pickRepYearFile(out, repDir, year, files[.isCohortQs2(files)])
-    found <- rep_len(found, length(out))
-    pq <- rep_len(pq, length(out))
-  }
-  as.character(ifelse(found, pq, out)) ## character(0) for no files, not logical(0)
+  parts[nrvtools::is_cohort_part(parts)]
 }
 
 ## Of `files`, those that are another copy of a map of a folder and year (the same map name and extension, the year
 ## padded differently): list(dropped =, kept = the copies read in their place). The copy read is the one
-## .pickRepYearFile() takes: the one padded to `padL` digits, else the first by name. A file without a year is kept.
+## nrvtools::pick_rep_year_file() takes: the one padded to `padL` digits, else the first by name. A file without a year is kept.
 .dropRepYearCopies <- function(files, padL) {
   files <- unique(as.character(files))
-  yr <- .fileYear(files)
+  yr <- nrvtools::file_year(files)
   name <- sub("_year[0-9]+(\\.[^.]*)$", "\\1", basename(files))
-  key <- paste(.repFolder(files), yr, name, sep = "\r")
+  key <- paste(nrvtools::rep_folder(files), yr, name, sep = "\r")
   multi <- !is.na(yr) & key %in% key[duplicated(key)]
   chosen <- vapply(split(files[multi], key[multi]), function(f) {
     prefix <- sub("_year[0-9]+\\.[^.]*$", "", basename(f[1]))
     ext <- sub("^.*\\.", "", f[1])
-    .pickRepYearFile(file.path(.repFolder(f[1]), .yearFileName(prefix, .fileYear(f[1]), ext, padL)),
-                     .repFolder(f[1]), .fileYear(f[1]), f)
+    nrvtools::pick_rep_year_file(file.path(nrvtools::rep_folder(f[1]), nrvtools::year_file_name(prefix, nrvtools::file_year(f[1]), ext, padL)),
+                     nrvtools::rep_folder(f[1]), nrvtools::file_year(f[1]), f)
   }, character(1))
   list(dropped = files[multi & !files %in% chosen], kept = unname(chosen))
-}
-
-## For each path `built[i]`, of replicate folder `repDir[i]` and year `year[i]`, the one of `candidates` in that
-## folder and of that year (see .repFolder() and .fileYear()), however the year is padded: `built[i]` itself if it
-## is among them, else the first by name; `built[i]` where there is none. The rule by which .cohortFile() and
-## .repYearFile() choose the file of a replicate-year.
-.pickRepYearFile <- function(built, repDir, year, candidates) {
-  n <- max(length(built), length(repDir), length(year))
-  out <- rep_len(built, n)
-  repDir <- rep_len(repDir, n)
-  year <- rep_len(as.integer(year), n)
-  cRep <- .repFolder(candidates)
-  cYear <- .fileYear(candidates)
-  for (i in seq_len(n)) {
-    hit <- candidates[cRep == repDir[i] & cYear %in% year[i]]
-    if (length(hit) && !out[i] %in% hit) {
-      out[i] <- sort(hit)[1]
-    }
-  }
-  out
-}
-
-## `<prefix>_year<YYYY>.<ext>`, the year padded to `padL` digits, as mode 'single' names its files (`padL` is the
-## number of digits of the run's last year)
-.yearFileName <- function(prefix, year, ext, padL) {
-  paste0(prefix, "_year", SpaDES.core::paddedFloatToChar(year, padL = padL), ".", ext)
-}
-
-## The file `<prefix>_year<digits>.<ext>` of replicate folder `repDir` and year `year`, chosen from `files` (the files
-## InitMulti() found) by its folder and year, however the year is padded: of several, the one padded to `padL`
-## digits, else the first by name (see .pickRepYearFile()). Where `files` has none,
-## `<repDir>/<prefix>_year<YYYY>.<ext>` with the year padded to `padL` digits (see .yearFileName()), so that a
-## message about a missing file names it as mode 'single' would have.
-.repYearFile <- function(repDir, year, prefix, ext, files = NULL, padL = 4L) {
-  built <- file.path(repDir, .yearFileName(prefix, year, ext, padL))
-  if (!length(files)) {
-    return(built)
-  }
-  isType <- grepl(paste0("^", prefix, "_year[0-9]+\\.", ext, "$"), basename(files))
-  .pickRepYearFile(built, repDir, year, files[isType])
-}
-
-## `files`, each .qs2 cohort path followed by the part file that would also do ("<qs2> or <part file>"): what a
-## message about missing files names
-.cohortCandidates <- function(files) {
-  isCd <- .isCohortQs2(files)
-  files[isCd] <- paste(files[isCd], "or", .cohortPartPath(dirname(files[isCd]), .fileYear(files[isCd])))
-  files
-}
-
-## Stops when the cohort file `f` (from .cohortFile()) of a year InitMulti() does not check, e.g. year 0, is missing,
-## naming both formats' paths
-.checkCohortFile <- function(f, what) {
-  if (!all(file.exists(f))) {
-    stop("NRV_summary: ", what, "; missing:\n", paste(.cohortCandidates(f[!file.exists(f)]), collapse = "\n"),
-         call. = FALSE)
-  }
-  invisible(f)
 }
 
 ## Stops when a map holds a code of 255 or more: it could not be saved as INT1U, whose NA value is 255.
@@ -1264,9 +1111,9 @@ InitMulti <- function(sim) {
   invisible(r)
 }
 
-## TRUE for each file whose year (see .fileYear()) is one of `years`; FALSE for a file with no year.
+## TRUE for each file whose year (see nrvtools::file_year()) is one of `years`; FALSE for a file with no year.
 .inYears <- function(files, years) {
-  .fileYear(files) %in% years
+  nrvtools::file_year(files) %in% years
 }
 
 ## TRUE for each file with a path component equal to one of `reps` (e.g. "rep01"), so "rep1" does not
@@ -1287,13 +1134,13 @@ InitMulti <- function(sim) {
 }
 
 ## the year-0 cohortData and pixelGroupMap paths in the first replicate's folder. The cohort file (either format) is
-## chosen from `cohortFiles`, the cohort files InitMulti() found (see .cohortFile()), and the pixelGroupMap from
+## chosen from `cohortFiles`, the cohort files InitMulti() found (see nrvtools::cohort_file()), and the pixelGroupMap from
 ## `files`, the files found (.discoverOutputFiles(), as InitMulti() keeps the cohort files only), each by its year
-## however padded. Names built for files not among them have the year padded to `padL` digits (see .repYearFile()).
+## however padded. Names built for files not among them have the year padded to `padL` digits (see nrvtools::rep_year_file()).
 .repYear0Files <- function(rep1Dir, cohortFiles = NULL, files = NULL, padL = 4L) {
   list(
-    cohortData = .cohortFile(rep1Dir, 0, .yearFileName("cohortData", 0, "qs2", padL), files = cohortFiles),
-    pixelGroupMap = .repYearFile(rep1Dir, 0, "pixelGroupMap", "tif", files, padL)
+    cohortData = nrvtools::cohort_file(rep1Dir, 0, nrvtools::year_file_name("cohortData", 0, "qs2", padL), files = cohortFiles),
+    pixelGroupMap = nrvtools::rep_year_file(rep1Dir, 0, "pixelGroupMap", "tif", files, padL)
   )
 }
 
@@ -1302,18 +1149,13 @@ InitMulti <- function(sim) {
 ## the envelope leaves out. The years are those of the pixel-group maps, which the seral maps pair with by position; a
 ## sieved map's name, `seralStageMap-sieve<N>_year<YYYY>.tif`, carries the same year.
 .splitSeralMaps <- function(ssmFiles, pgm) {
-  list(cc = ssmFiles[1L], reps = ssmFiles[-1L][!.fileYear(pgm[-1L]) %in% 0])
-}
-
-## split a per-replicate map-file vector (`.../rep<NN>/<map>_year<YYYY>.tif`) into a named list by rep.
-.filesByRep <- function(files) {
-  split(files, basename(dirname(files)))
+  list(cc = ssmFiles[1L], reps = ssmFiles[-1L][!nrvtools::file_year(pgm[-1L]) %in% 0])
 }
 
 ## The files of `files` (named `..._year<YYYY>.<ext>`) whose year is within `period`. Used for the pooled
 ## (over time) NRV distributions, which cover the NRV years only.
 .filesInPeriod <- function(files, period) {
-  yr <- .fileYear(files)
+  yr <- nrvtools::file_year(files)
   files[!is.na(yr) & yr >= min(period) & yr <= max(period)]
 }
 
@@ -1376,193 +1218,24 @@ InitMulti <- function(sim) {
   invisible(NULL)
 }
 
-## What a dataset pooled over the NRV years records, in `<root>/nrvYears.txt`, of the years it holds
-.nrvStamp <- function(root) file.path(root, "nrvYears.txt")
-
-## TRUE iff `root` already holds a `replicate=<id>/*.parquet` partition for EVERY requested repID,
-## i.e. the parquet dataset is complete and can be reused instead of recomputed. A dataset pooled
-## over the NRV years (`nrvYears` given) must also have been built for these years: the years it
-## was built for are in its `nrvYears.txt`, and a dataset without one (an earlier run's) is rebuilt.
-.aggComplete <- function(root, repIDs, nrvYears = NULL) {
-  complete <- dir.exists(root) &&
-    all(vapply(repIDs, function(r) {
-      length(list.files(file.path(root, paste0("replicate=", r)), pattern = "\\.parquet$")) > 0L
-    }, logical(1L)))
-  if (!complete || is.null(nrvYears)) {
-    return(complete)
-  }
-  file.exists(.nrvStamp(root)) &&
-    identical(readLines(.nrvStamp(root), warn = FALSE), paste(nrvYears, collapse = ","))
-}
-
-## Build the parquet dataset for one refCode: one partition per replicate. `compute_fn(repID)`
-## returns the raw metric list for one replicate (from a raw nrvtools producer). Given the event's
-## `cluster` (from .useNrvWorkers()), more than one replicate and `spec_fn`, the replicates are
-## computed on the cluster's workers instead (.clusterLapply()): `spec_fn(repID)` returns the
-## plain-data spec of the same call, `list(fun = <name of an nrvtools producer>, args = <its
-## arguments>, cacheExtra = <as for Cache()>)`, which .repPartitionWorker() runs. `reuse = TRUE` skips the (expensive) recompute +
-## rewrite when the dataset is already complete for `repIDs` (see `.aggComplete()`) -- useful for
-## iterating on the plots/CSVs without re-running the landscape-metric aggregation.
-## A dataset pooled over the NRV years passes them as `nrvYears`, stamped beside it, so that changing
-## `nrvWindow` rebuilds it rather than reusing the years of the earlier run.
-.writeRepDataset <- function(root, repIDs, compute_fn, studyArea = NULL, scenario = NULL,
-                             reuse = getOption("NRV_summary.reuseAggregates", FALSE),
-                             nrvYears = NULL, spec_fn = NULL, cluster = NULL) {
-  if (!(reuse && .aggComplete(root, repIDs, nrvYears))) {
-    unlink(root, recursive = TRUE)
-    if (!is.null(cluster) && !is.null(spec_fn) && length(repIDs) > 1L) {
-      ## the specs are built here, so only plain data (and the detached worker) go to the workers; what
-      ## every replicate shares (the layer's polygons) goes once, in a file the workers read
-      shared <- .shareSpecArgs(lapply(repIDs, spec_fn))
-      on.exit(unlink(shared$file), add = TRUE)
-      ## made here: workers making it at once can race (EACCES on a folder another one is making)
-      dir.create(root, recursive = TRUE, showWarnings = FALSE)
-      tasks <- Map(function(spec, repID) list(spec = spec, repID = repID), shared$specs, repIDs)
-      runTask <- .detachedFn(function(task, worker, root, studyArea, scenario) {
-        worker(task$spec, task$repID, root, studyArea, scenario)
-      })
-      .clusterLapply(cluster, unname(tasks), runTask, worker = .detachedFn(.repPartitionWorker),
-                     root = root, studyArea = studyArea, scenario = scenario)
-    } else {
-      for (repID in repIDs) {
-        tidied <- tidy_nrv_metrics(compute_fn(repID), studyArea = studyArea, scenario = scenario)
-        write_nrv_parquet(tidied, root, replicate = repID)
-      }
-    }
-    if (!is.null(nrvYears)) {
-      writeLines(paste(nrvYears, collapse = ","), .nrvStamp(root))
-    }
-  }
+## Record the parquet files of the dataset at `root` as outputs of the postprocess events (see
+## .registerPostprocessOutputs()), and return `root`.
+.recordParquet <- function(root) {
+  mod$ppFiles <- c(mod$ppFiles, list.files(root, "\\.parquet$", recursive = TRUE, full.names = TRUE))
   invisible(root)
 }
 
-## Run fun(X[[i]], ...) on the workers of cluster `cl`, load-balanced (parallel::clusterApplyLB()),
-## and return the values in the order of X. Only `fun`, the element and `...` go to a worker. A future
-## would also carry the calls on the stack (future 1.82.0 keeps sys.calls() in every future), and in
-## a SpaDES event those hold the simList: GBs sent with every task. So `fun` must be self-contained
-## (see .detachedFn()). The workers' messages and warnings are signalled here once all tasks are done;
-## a worker's error stops with its message.
-.clusterLapply <- function(cl, X, fun, ...) {
-  out <- parallel::clusterApplyLB(cl, X, .detachedFn(.relayConditions), .fun = fun, ...)
-  for (o in out) {
-    for (cnd in o$conditions) {
-      if (inherits(cnd, "warning")) warning(cnd) else message(cnd)
-    }
-  }
-  lapply(out, `[[`, "value")
+## nrvtools::summarize_rep_dataset() and nrvtools::build_rep_dataset(), registering the dataset's parquet files
+## as outputs of the module
+.summarizeRepDataset <- function(root, ...) {
+  .recordParquet(root)
+  nrvtools::summarize_rep_dataset(root, ...)
 }
 
-## On a worker, for .clusterLapply(): .fun(x, ...), with its messages and warnings collected (without
-## their calls) to be signalled in the calling process.
-.relayConditions <- function(x, .fun, ...) {
-  conditions <- list()
-  keep <- function(cnd) {
-    cnd$call <- NULL
-    conditions[[length(conditions) + 1L]] <<- cnd
-  }
-  value <- withCallingHandlers(
-    .fun(x, ...),
-    message = function(m) {
-      keep(m)
-      invokeRestart("muffleMessage")
-    },
-    warning = function(w) {
-      keep(w)
-      invokeRestart("muffleWarning")
-    }
-  )
-  list(value = value, conditions = conditions)
-}
-
-## One replicate of a dataset on a worker: run the spec's nrvtools producer, tidy its result and
-## write the replicate's partition; returns the partition's folder. Only namespaced calls, so it runs
-## detached from the module (see .detachedFn()). An error names the producer, the dataset and the
-## replicate.
-.repPartitionWorker <- function(spec, repID, root, studyArea = NULL, scenario = NULL) {
-  tryCatch(
-    {
-      args <- spec$args
-      if (!is.null(spec$shared)) {
-        args <- c(args, qs2::qs_read(spec$shared))
-      }
-      raw <- do.call(getExportedValue("nrvtools", spec$fun), args)
-      tidied <- nrvtools::tidy_nrv_metrics(raw, studyArea = studyArea, scenario = scenario)
-      nrvtools::write_nrv_parquet(tidied, root, replicate = repID)
-      file.path(root, paste0("replicate=", repID))
-    },
-    error = function(e) {
-      stop("NRV_summary: ", spec$fun, " failed for ", basename(root), ", replicate ", repID, ": ",
-           conditionMessage(e), call. = FALSE)
-    }
-  )
-}
-
-## The arguments every spec in `specs` shares (identical(); the same layer polygons, polygon column
-## and metric list for each replicate) written once to a qs2 file in `dir` and replaced in each spec by
-## `shared = <that file>`, which .repPartitionWorker() reads back. Sent inside every replicate's future,
-## a landbase layer's polygons (~150 MB serialized) took the calling process minutes per replicate
-## to send, while the workers waited. Returns list(specs, file); with one spec or nothing shared, the
-## specs unchanged and no file.
-.shareSpecArgs <- function(specs, dir = tempdir()) {
-  if (length(specs) < 2L) {
-    return(list(specs = specs, file = character(0)))
-  }
-  first <- specs[[1L]]$args
-  same <- names(first)[vapply(names(first), function(a) {
-    all(vapply(specs[-1L], function(sp) identical(sp$args[[a]], first[[a]]), logical(1)))
-  }, logical(1))]
-  if (!length(same)) {
-    return(list(specs = specs, file = character(0)))
-  }
-  file <- tempfile("nrvShared", tmpdir = dir, fileext = ".qs2")
-  qs2::qs_save(first[same], file)
-  specs <- lapply(specs, function(sp) {
-    sp$args[same] <- NULL
-    sp$shared <- file
-    sp
-  })
-  list(specs = specs, file = file)
-}
-
-## `f` with a fresh environment under globalenv() and no source references: a closure carries its
-## enclosing environment, which for a module function is the module's (and `sim`), and a srcref the
-## whole parsed file (parse data included, MBs), and `future` would serialize both with the function
-## to every worker. For functions that use only namespaced and base calls. (globalenv, not baseenv:
-## the latter trips future's "cycles in parent chains" during serialization.)
-.detachedFn <- function(f) {
-  f <- utils::removeSource(f)
-  environment(f) <- new.env(parent = globalenv())
-  f
-}
-
-## The across-replicate envelope of one refCode's dataset, registering its parquet files.
-## id_cols = NULL -> summarize_nrv() default (per-time envelopes); the LandWeb summaries pass an
-## explicit set excluding `time` so the NRV distribution pools across replicates AND NRV years.
-## `perReplicate = TRUE` first reduces each replicate's patches to their mean
-## (nrvtools::nrv_replicate_values()), so that a patch-level metric's envelope is, like a class- or
-## landscape-level one's, the range of the replicates rather than of every patch of every
-## replicate; class- and landscape-level metrics pass through unchanged. A replicate without a
-## value there (an undefined metric, such as the standard deviation of a single patch) is then left
-## out, so the envelope's n_reps counts the replicates that have one.
-.summarizeRepDataset <- function(root, id_cols = NULL, perReplicate = FALSE) {
-  mod$ppFiles <- c(mod$ppFiles, list.files(root, "\\.parquet$", recursive = TRUE, full.names = TRUE))
-  if (!perReplicate) {
-    return(nrvtools::summarize_nrv(root, id_cols = id_cols))
-  }
-  v <- nrvtools::nrv_replicate_values(root)
-  if (nrow(v)) {
-    v <- v[!is.na(v$value), , drop = FALSE]
-  }
-  nrvtools::summarize_nrv(v, id_cols = id_cols)
-}
-
-## Build the parquet dataset for one refCode and return the across-replicate envelope.
-.buildRepDataset <- function(root, repIDs, compute_fn, studyArea = NULL, scenario = NULL,
-                             id_cols = NULL, reuse = getOption("NRV_summary.reuseAggregates", FALSE),
-                             perReplicate = FALSE, spec_fn = NULL, cluster = NULL) {
-  .writeRepDataset(root, repIDs, compute_fn, studyArea = studyArea, scenario = scenario,
-                   reuse = reuse, spec_fn = spec_fn, cluster = cluster)
-  .summarizeRepDataset(root, id_cols = id_cols, perReplicate = perReplicate)
+.buildRepDataset <- function(root, ...) {
+  env <- nrvtools::build_rep_dataset(root, ...)
+  .recordParquet(root)
+  env
 }
 
 ## Class area (`ca`) of 0 ha for each class that a subregion shows -- in its current condition or
@@ -1696,7 +1369,7 @@ landscapeMetrics <- function(sim) {
 
   funList <- default_landscape_metrics() ## TODO: pass this further up via parameter funList_lm
 
-  vtmByRep <- .filesByRep(fvtm)
+  vtmByRep <- nrvtools::files_by_rep(fvtm)
   restore <- .useNrvWorkers(P(sim)$nrvWorkers, length(vtmByRep), length(fvtm))
   nrvCluster <- attr(restore, "cluster")
   on.exit(restore(), add = TRUE)
@@ -1715,7 +1388,7 @@ landscapeMetrics <- function(sim) {
       ) {
         rptPoly <- sf::st_collection_extract(rptPoly, "POLYGON")
       }
-      rptPoly <- .cropToStudyArea(rptPoly, studyArea) ## geometry, not bbox
+      rptPoly <- nrvtools::crop_to_study_area(rptPoly, studyArea) ## geometry, not bbox
 
       rptPolyCol <- "Name" ## label column set by LandWebUtils::buildReportingPolygons()
       refCode <- LandWebUtils::refCodeFor("lm", p) ## key output on the layer name (cf. bc event)
@@ -1727,7 +1400,7 @@ landscapeMetrics <- function(sim) {
         return(invisible(NULL)) ## no named features in this layer within the study area
       }
 
-      ## one replicate's landscape metrics, as a spec for .writeRepDataset() (Cached on the map
+      ## one replicate's landscape metrics, as a spec for nrvtools::write_rep_dataset() (Cached on the map
       ## file(s) it reads when computed in this process)
       lmSpec <- function(vtm) {
         list(
@@ -1796,8 +1469,8 @@ patchMetrics <- function(sim) {
   funList <- default_patch_metrics() ## TODO: pass this further up via parameter funList_pm
 
   ## one parquet partition per replicate (the vtm/sam file vectors align by index).
-  vtmByRep <- .filesByRep(fvtm)
-  samByRep <- .filesByRep(fsam)
+  vtmByRep <- nrvtools::files_by_rep(fvtm)
+  samByRep <- nrvtools::files_by_rep(fsam)
   restore <- .useNrvWorkers(P(sim)$nrvWorkers, length(vtmByRep), length(fvtm))
   nrvCluster <- attr(restore, "cluster")
   on.exit(restore(), add = TRUE)
@@ -1814,7 +1487,7 @@ patchMetrics <- function(sim) {
       } else if (is(rptPoly, "sf") && st_geometry_type(rptPoly, by_geometry = FALSE) != "POLYGON") {
         rptPoly <- st_collection_extract(rptPoly, "POLYGON")
       }
-      rptPoly <- .cropToStudyArea(rptPoly, studyArea) ## geometry, not bbox
+      rptPoly <- nrvtools::crop_to_study_area(rptPoly, studyArea) ## geometry, not bbox
       rptPolyCol <- "Name" ## label column set by LandWebUtils::buildReportingPolygons()
       refCode <- LandWebUtils::refCodeFor("pm", p) ## key output on the layer name (cf. bc event)
       refCodeCC <- paste0(refCode, "_CC")
@@ -1825,7 +1498,7 @@ patchMetrics <- function(sim) {
         return(invisible(NULL)) ## no named features in this layer within the study area
       }
 
-      ## one replicate's patch metrics, as a spec for .writeRepDataset() (Cached on the map files they
+      ## one replicate's patch metrics, as a spec for nrvtools::write_rep_dataset() (Cached on the map files they
       ## read when computed in this process)
       pmSpec <- function(vtm, sam) {
         list(
@@ -1852,9 +1525,9 @@ patchMetrics <- function(sim) {
       ## current conditions, then the simulation results; then 0 ha of each class a subregion lacks
       ccRoot <- .nrvAggRoot(sim, refCodeCC)
       simRoot <- .nrvAggRoot(sim, refCode)
-      .writeRepDataset(ccRoot, repIDs = "CC", compute_fn = function(repID) pmRaw(fvtm0, fsam0),
+      nrvtools::write_rep_dataset(ccRoot, repIDs = "CC", compute_fn = function(repID) pmRaw(fvtm0, fsam0),
                        cluster = nrvCluster)
-      .writeRepDataset(
+      nrvtools::write_rep_dataset(
         simRoot,
         repIDs = names(vtmByRep),
         compute_fn = function(repID) pmRaw(vtmByRep[[repID]], samByRep[[repID]]),
@@ -1907,8 +1580,8 @@ landWebMetrics <- function(sim) {
   ## pooled over summary years, so these are NRV distributions: only the NRV years
   nrvPeriod <- .nrvPeriod(sim)
   nrvYears <- .nrvYears(P(sim)$summaryPeriod, P(sim)$summaryInterval, P(sim)$nrvWindow)
-  vtmByRep <- .filesByRep(.filesInPeriod(fvtm, nrvPeriod))
-  tsfByRep <- .filesByRep(.filesInPeriod(ftsf, nrvPeriod))
+  vtmByRep <- nrvtools::files_by_rep(.filesInPeriod(fvtm, nrvPeriod))
+  tsfByRep <- nrvtools::files_by_rep(.filesInPeriod(ftsf, nrvPeriod))
   restore <- .useNrvWorkers(P(sim)$nrvWorkers, length(vtmByRep), length(fvtm))
   nrvCluster <- attr(restore, "cluster")
   on.exit(restore(), add = TRUE)
@@ -1927,7 +1600,7 @@ landWebMetrics <- function(sim) {
       ) {
         rptPoly <- sf::st_collection_extract(rptPoly, "POLYGON")
       }
-      rptPoly <- .cropToStudyArea(rptPoly, studyArea) ## geometry, not bbox
+      rptPoly <- nrvtools::crop_to_study_area(rptPoly, studyArea) ## geometry, not bbox
       rptPolyCol <- "Name" ## label column set by LandWebUtils::buildReportingPolygons()
       refCode <- LandWebUtils::refCodeFor("lw", p) ## key output on the layer name (cf. bc event)
       refCodeCC <- paste0(refCode, "_CC")
@@ -1936,7 +1609,7 @@ landWebMetrics <- function(sim) {
         return(invisible(NULL)) ## no named features in this layer within the study area
       }
 
-      ## one replicate's LandWeb summaries, as a spec for .writeRepDataset() (Cached on the map files
+      ## one replicate's LandWeb summaries, as a spec for nrvtools::write_rep_dataset() (Cached on the map files
       ## they read when computed in this process)
       lwSpec <- function(vtm, tsf) {
         list(
@@ -1975,9 +1648,9 @@ landWebMetrics <- function(sim) {
       ## each replicate-year for the vegetation types a subregion shows but lacks there.
       ccRoot <- .nrvAggRoot(sim, refCodeCC)
       simRoot <- .nrvAggRoot(sim, refCode)
-      .writeRepDataset(ccRoot, repIDs = "CC", compute_fn = function(repID) lwRaw(fvtm0, ftsf0),
+      nrvtools::write_rep_dataset(ccRoot, repIDs = "CC", compute_fn = function(repID) lwRaw(fvtm0, ftsf0),
                        cluster = nrvCluster)
-      .writeRepDataset(
+      nrvtools::write_rep_dataset(
         simRoot,
         repIDs = names(vtmByRep),
         compute_fn = function(repID) lwRaw(vtmByRep[[repID]], tsfByRep[[repID]]),
@@ -2005,7 +1678,7 @@ makeSeralStageMapsBC <- function(sim) {
   message(crayon::magenta("Creating seral stage maps ..."))
 
   studyAreaReporting <- sf::st_as_sf(sim$studyAreaReporting)
-  NDTBEC <- .cropToStudyArea(
+  NDTBEC <- nrvtools::crop_to_study_area(
     sim$reportingPolygons[["ecoregionLayer"]], studyAreaReporting  ## geometry, not bbox
   )
   fNDTBEC <- file.path(outputPath(sim), "NDTBEC.shp")
@@ -2014,7 +1687,7 @@ makeSeralStageMapsBC <- function(sim) {
 
   year0 <- .repYear0Files(mod$rep1Dir, mod$cohortFiles, .discoverOutputFiles(sim),
                           padL = ceiling(log10(P(sim)$simTimes[2] + 1)))
-  fcd0 <- .checkCohortFile(year0$cohortData, "cannot make the year-0 seral stage map")
+  fcd0 <- nrvtools::check_cohort_file(year0$cohortData, "cannot make the year-0 seral stage map")
   fpgm0 <- year0$pixelGroupMap
 
   fcd <- c(fcd0, mod$cd)
@@ -2051,8 +1724,8 @@ makeSeralStageMapsBC <- function(sim) {
   ## the current condition's map without urban land, as InitMulti() masks the other year-0 maps, written beside them
   ## in `_cc/<rep>/`; not masked without `LandTypeCC_reporting`, of which InitMulti() has warned. The replicates' maps
   ## are not masked: the envelope has no urban land.
-  urbanMask <- .urbanMask(sim$LandTypeCC_reporting)
-  mod$ssm0 <- if (is.null(urbanMask)) ssm$cc else .maskCC(ssm$cc, urbanMask, file.path(outputPath(sim), "_cc"))
+  urbanMask <- nrvtools::urban_mask(sim$LandTypeCC_reporting)
+  mod$ssm0 <- if (is.null(urbanMask)) ssm$cc else nrvtools::mask_cc(ssm$cc, urbanMask, file.path(outputPath(sim), "_cc"))
   mod$ssm <- ssm$reps
 
   return(invisible(sim))
@@ -2075,7 +1748,7 @@ patchMetricsSeralBC <- function(sim) {
   )
   rptPolyNames <- names(sim$reportingPolygons)
 
-  ssmByRep <- .filesByRep(fssm)
+  ssmByRep <- nrvtools::files_by_rep(fssm)
   restore <- .useNrvWorkers(P(sim)$nrvWorkers, length(ssmByRep), length(fssm))
   nrvCluster <- attr(restore, "cluster")
   on.exit(restore(), add = TRUE)
@@ -2090,12 +1763,12 @@ patchMetricsSeralBC <- function(sim) {
       if (is(rptPoly, "sf") && sf::st_geometry_type(rptPoly, by_geometry = FALSE) != "POLYGON") {
         rptPoly <- sf::st_collection_extract(rptPoly, "POLYGON")
       }
-      rptPoly <- .cropToStudyArea(rptPoly, studyArea) ## geometry, not bbox
+      rptPoly <- nrvtools::crop_to_study_area(rptPoly, studyArea) ## geometry, not bbox
       rptPolyCol <- reportingPolygonCols[[p]]
       refCode <- LandWebUtils::refCodeFor("sspm", p)
       refCodeCC <- paste0(refCode, "_CC")
 
-      ## one replicate's seral patch metrics, as a spec for .writeRepDataset() (Cached on the seral
+      ## one replicate's seral patch metrics, as a spec for nrvtools::write_rep_dataset() (Cached on the seral
       ## maps read when computed in this process)
       bcSpec <- function(ssm) {
         list(
@@ -2384,7 +2057,7 @@ makeAnimation <- function(sim) {
     sp <- unique(as.character(d$metric.1))
     tasks[[length(tasks) + 1L]] <- list(
       plotter = "leadingShare", df = d, cc = ccP, ageClasses = ageClasses,
-      species_labels = stats::setNames(.vegTypeLabels(sp), sp),
+      species_labels = stats::setNames(nrvtools::veg_type_labels(sp), sp),
       title = paste0(titlePrefix, poly), caption = cap,
       file = file.path(dir, paste0(safe(poly), " share of forest.png")),
       width = 11, height = max(4, 2 + 0.5 * length(sp))
@@ -2410,10 +2083,6 @@ makeAnimation <- function(sim) {
 ## Pages that nrvtools' paginated figures (4 x 3 panels per page) take for `nPanels` panels.
 .nPages <- function(nPanels, perPage = 12L) {
   max(1L, as.integer(ceiling(nPanels / perPage)))
-}
-
-.pageTitle <- function(title, page, nPages) {
-  if (nPages > 1L) paste0(title, " (page ", page, " of ", nPages, ")") else title
 }
 
 ## Panel grid and canvas (inches) of a figure of `nPanels` panels, four to a row. A page holds at
@@ -2449,16 +2118,6 @@ makeAnimation <- function(sim) {
 .metricTitle <- function(met, level) {
   lab <- nrvtools::nrv_metric_info(met, level)$label
   if (identical(level, "patch")) paste0(lab, ", mean over patches") else lab
-}
-
-## Display names of vegetation types: the labels of LandWeb's reporting groups
-## (LandWebUtils::landweb_report_groups(); "Bl Spruce" for Bl_Spruce), else the code with its
-## underscores as spaces.
-.vegTypeLabels <- function(x) {
-  x <- as.character(x)
-  g <- LandWebUtils::landweb_report_groups()
-  lab <- g$label[match(x, g$code)]
-  ifelse(is.na(lab), gsub("_", " ", x, fixed = TRUE), lab)
 }
 
 ## "15 replicates", "1 replicate", or "3-15 replicates" when the counts `n` differ.
@@ -2624,7 +2283,7 @@ makeAnimation <- function(sim) {
       for (pg in seq_len(nPages)) {
         tasks[[length(tasks) + 1L]] <- task(
           sub, .ccFor(cc, met), type, facet,
-          title = .pageTitle(paste0(titlePrefix, met), pg, nPages), page = pg, lay = lay,
+          title = nrvtools::page_title(paste0(titlePrefix, met), pg, nPages), page = pg, lay = lay,
           file = file.path(d, paste0(safe(met), "_", type, "_p", pg, ".png")),
           repsSub = if (type == "ribbon") repsOf(met)
         )
@@ -2691,7 +2350,7 @@ makeAnimation <- function(sim) {
         tasks[[length(tasks) + 1L]] <- list(
           plotter = "byclass", df = sub, cc = ccMet, type = type, page = pg,
           ncol = lay$ncol, nrow = lay$nrow, xlab = xlab, ylab = .metricTitle(met, lev),
-          title = .pageTitle(paste0(titlePrefix, met), pg, nPages),
+          title = nrvtools::page_title(paste0(titlePrefix, met), pg, nPages),
           caption = .figCaption(type, sub, cc = ccMet, perPatch = identical(lev, "patch"),
                                 width = lay$width),
           file = file.path(d, paste0(safe(met), "_", type, "_p", pg, ".png")),
@@ -2790,7 +2449,7 @@ makeAnimation <- function(sim) {
 ## event's replicates per reporting layer; `nFiles` = all its replicate-year files) and return the
 ## function that undoes it, for on.exit(). With `nWorkers` > 1: a .startNrvCluster() of
 ## min(nWorkers, nUnits) workers, the function's "cluster" attribute, which the event passes on to
-## compute its replicates there (.clusterLapply()); the function also stops it. Meanwhile the future
+## compute its replicates there (nrvtools::cluster_lapply()); the function also stops it. Meanwhile the future
 ## plan is sequential, so the event's own futures (the current condition's) run in-line: a future
 ## sent to a worker would carry the calls on the stack, the simList among them. Otherwise the caller's
 ## plan, with its worker count set from `nFiles` as before.
@@ -2900,11 +2559,11 @@ makeAnimation <- function(sim) {
   ## worker. The body only calls namespaced / base functions, so a fresh env under globalenv()
   ## resolves everything; each task's data is shipped on its own as the mapped argument. (globalenv,
   ## not baseenv -- the latter trips future's "cycles in parent chains" during serialization.)
-  ## .detachedFn() also drops the source references (the whole parsed file), sent with every task.
-  render_one <- .detachedFn(render_one)
+  ## nrvtools::detached_fn() also drops the source references (the whole parsed file), sent with every task.
+  render_one <- nrvtools::detached_fn(render_one)
   environment(render_one) <- new.env(parent = globalenv())
   ## the module helper render_one uses, detached the same way
-  addNrv <- .detachedFn(.addNrvShading)
+  addNrv <- nrvtools::detached_fn(.addNrvShading)
   environment(addNrv) <- new.env(parent = globalenv())
   assign(".addNrvShading", addNrv, envir = environment(render_one))
 
@@ -2917,12 +2576,12 @@ makeAnimation <- function(sim) {
     ## node's figure workers timed out ("Cluster setup failed")
     cl <- .startNrvCluster(nWorkers)
     on.exit(parallel::stopCluster(cl), add = TRUE)
-    parallel::clusterCall(cl, .detachedFn(function(pkgs) {
+    parallel::clusterCall(cl, nrvtools::detached_fn(function(pkgs) {
       for (pkg in pkgs) library(pkg, character.only = TRUE)
       NULL
     }), c("nrvtools", "ggplot2", "data.table"))
-    ## render_one is self-contained; .clusterLapply() sends it and one task, not the calling stack
-    .clusterLapply(cl, tasks, render_one)
+    ## render_one is self-contained; nrvtools::cluster_lapply() sends it and one task, not the calling stack
+    nrvtools::cluster_lapply(cl, tasks, render_one)
   }
   files <- unlist(files, use.names = FALSE)
   files[!is.na(files) & nzchar(files)]
@@ -3105,11 +2764,6 @@ makeAnimation <- function(sim) {
 ## The window the check looks at: the last `stabilityWindow` of the NRV period
 .stabilityWindow <- function(sim) .lastFraction(.nrvPeriod(sim), P(sim)$stabilityWindow)
 
-## `ids` in pages of at most `perPage`: a list of id vectors.
-.pages <- function(ids, perPage = 12L) {
-  unname(split(ids, ceiling(seq_along(ids) / perPage)))
-}
-
 ## The title of each series: nrvtools' name and unit of the metric (the burn series is named already).
 ## Looked up once per distinct metric.
 .stabilityTitle <- function(kind, metric, level, sppEquiv = NULL, sppEquivCol = "LandR") {
@@ -3138,7 +2792,7 @@ makeAnimation <- function(sim) {
   ## pm classes are vegetation types, named as in the other pm figures
   cls <- d$class
   isPm <- d$kind == "pm" & !is.na(cls)
-  cls[isPm] <- .vegTypeLabels(cls[isPm])
+  cls[isPm] <- nrvtools::veg_type_labels(cls[isPm])
   d$panel <- paste0(
     ifelse(is.na(cls), "", paste0(cls, " ")), .stabilityTitle(d$kind, d$metric, d$level, sppEquiv, sppEquivCol),
     "\n", ifelse(nzchar(where), paste0(where, ": "), ""), flags[id]
@@ -3188,42 +2842,11 @@ makeAnimation <- function(sim) {
 ## One panel per subregion x metric of an lm reporting layer, at most 24 to a page.
 ## Ported from the PE fork (PE#12); the range is that of the NRV years (`.nrvPeriod()`), as for the envelopes.
 
-## The NRV range of each poly x metric: smallest min, largest max and median of the mean, over the times of
-## `period` (the NRV years); NAs are ignored, so one all-NA year does not blank a range, and a poly x metric with
-## no value in the period has none. `env` has poly, metric, time, mean, min and max.
-.nrvRange <- function(env, period) {
-  env <- env[env$time >= min(period) & env$time <= max(period), , drop = FALSE]
-  env <- env[!(is.na(env$min) & is.na(env$max) & is.na(env$mean)), , drop = FALSE]
-  if (!nrow(env)) {
-    return(data.frame(poly = character(0), metric = character(0), lo = numeric(0), hi = numeric(0),
-                      mid = numeric(0)))
-  }
-  byMetric <- split(env, paste(env$poly, env$metric, sep = "\r"))
-  out <- do.call(rbind, lapply(byMetric, function(e) {
-    data.frame(poly = e$poly[1L], metric = e$metric[1L], lo = min(e$min, na.rm = TRUE),
-               hi = max(e$max, na.rm = TRUE), mid = stats::median(e$mean, na.rm = TRUE))
-  }))
-  rownames(out) <- NULL
-  out
-}
-
-## The current condition against the NRV, one row per poly x metric: the NRV range (lo, hi) and middle (mid) of
-## `.nrvRange()`, the current condition (`current`, the mean of `cc`: poly, metric, mean) and where it falls:
-## "inside", "above" or "below" the range.
-.nrvComparison <- function(env, cc, period) {
-  nrv <- .nrvRange(env, period)
-  cc <- cc[is.finite(cc$mean), c("poly", "metric", "mean"), drop = FALSE]
-  nrv <- merge(nrv, stats::setNames(cc, c("poly", "metric", "current")), by = c("poly", "metric"))
-  tol <- 1e-9 * pmax(1, abs(nrv$lo), abs(nrv$hi)) ## a value equal to an end is inside
-  nrv$position <- ifelse(nrv$current < nrv$lo - tol, "below", ifelse(nrv$current > nrv$hi + tol, "above", "inside"))
-  nrv
-}
-
 ## TRUE when the NRV comparison tables are wanted: when the `st` or the `cc` event is. One place, so another event
 ## that asks for them is added here. Without them the lm event writes the files it always did.
 .wantNrvComparison <- function(sim) any(c("st", "cc") %in% tolower(P(sim)$postprocessEvents))
 
-## Write `.nrvComparison()` of one analysis `kind` and reporting `layer` to csv/<kind>/<layer>/<kind>_nrvComparison.csv,
+## Write `nrvtools::nrv_comparison()` of one analysis `kind` and reporting `layer` to csv/<kind>/<layer>/<kind>_nrvComparison.csv,
 ## when `.wantNrvComparison()`. `env` and `cc` are those the event kept in `mod`; of their rows, the landscape
 ## level's only, as a class-level metric repeats over classes. Registered with the other postprocess files.
 .writeNrvComparisonCSV <- function(sim, env, cc, kind, layer) {
@@ -3239,24 +2862,17 @@ makeAnimation <- function(sim) {
     return(invisible())
   }
   .ppCsvDir(sim, kind, layer) ## creates the folder
-  cmp <- .nrvComparison(env, cc, .nrvPeriod(sim))
+  cmp <- nrvtools::nrv_comparison(env, cc, .nrvPeriod(sim))
   utils::write.csv(cmp, f, row.names = FALSE)
   .recordComparison(kind, cmp, layer)
   mod$ppFiles <- c(mod$ppFiles, f)
   invisible()
 }
 
-## where the current condition falls against the NRV range (`.nrvComparison()`'s `position`): its colour and legend
-## label, on every figure that colours the current condition
-.positionColour <- function() c(inside = "#1b9e77", below = "#2166ac", above = "#7b3294")
-.positionLabels <- function() {
-  c(inside = "inside the NRV range", below = "below the NRV range", above = "above the NRV range")
-}
-
-## The rows of the overview, one per panel: `.nrvComparison()` plus the panel's label, the subregion (when
+## The rows of the overview, one per panel: `nrvtools::nrv_comparison()` plus the panel's label, the subregion (when
 ## there is more than one) and nrvtools' title of the metric, in subregion then metric order.
 .ccOverviewData <- function(env, cc, period, level = "landscape") {
-  d <- .nrvComparison(env, cc, period)
+  d <- nrvtools::nrv_comparison(env, cc, period)
   d <- d[order(d$poly, d$metric), , drop = FALSE]
   if (!nrow(d)) {
     d$panel <- character(0)
@@ -3269,43 +2885,6 @@ makeAnimation <- function(sim) {
   d
 }
 
-## `.ccOverviewData()` in pages of at most `perPage` panels: a list of data frames, each with only its own panels.
-.ccOverviewPages <- function(d, perPage = 24L) {
-  lapply(.pages(unique(d$panel), perPage), function(ids) d[d$panel %in% ids, , drop = FALSE])
-}
-
-## Panel grid and canvas (inches) of a page of `nPanels` panels, four to a row. Unlike `.figLayout()`, rows are
-## not capped at three: a page holds up to 24 panels, and the height follows its rows.
-.ccOverviewLayout <- function(nPanels) {
-  ncol <- max(1L, min(4L, as.integer(nPanels)))
-  nrow <- max(1L, as.integer(ceiling(nPanels / ncol)))
-  list(ncol = ncol, nrow = nrow, width = max(8, 4 * ncol), height = 2 + 1.1 * nrow)
-}
-
-## One page of the overview (`d`: rows of `.ccOverviewData()`), one facet per subregion x metric on its own x
-## scale. The grey bar is the NRV range (smallest min to largest max over the NRV years), the tick the median
-## of the NRV-year means, the dot the current condition, coloured by its position against the range.
-.currentConditionOverview <- function(d, title = "Current condition relative to the NRV") {
-  positionColour <- .positionColour()
-  positionLabels <- .positionLabels()
-  midLabel <- .nrvMidLabel()
-  d$panel <- factor(d$panel, levels = unique(d$panel))
-  lay <- .ccOverviewLayout(nlevels(d$panel))
-  ggplot2::ggplot(d) +
-    ggplot2::geom_segment(ggplot2::aes(x = lo, xend = hi, y = 0, yend = 0), colour = "grey75", linewidth = 4) +
-    ggplot2::geom_point(ggplot2::aes(x = mid, y = 0, shape = midLabel), size = 3) +
-    ggplot2::geom_point(ggplot2::aes(x = current, y = 0, colour = position), size = 3) +
-    ggplot2::scale_colour_manual(values = positionColour, breaks = names(positionColour),
-                                 labels = unname(positionLabels), drop = FALSE, name = "current condition") +
-    ggplot2::scale_shape_manual(values = stats::setNames(124, midLabel), name = NULL) +
-    ggplot2::facet_wrap(~panel, scales = "free_x", ncol = lay$ncol, labeller = ggplot2::label_wrap_gen(30)) +
-    ggplot2::labs(x = "metric value (grey bar: NRV range over the NRV years)", y = NULL, title = title) +
-    ggplot2::theme_bw(base_size = 9) +
-    ggplot2::theme(legend.position = "bottom", axis.text.y = ggplot2::element_blank(),
-                   axis.ticks.y = ggplot2::element_blank(), panel.grid.major.y = ggplot2::element_blank(),
-                   panel.grid.minor.y = ggplot2::element_blank())
-}
-
 ## ---- every metric of every group on one figure (the opt-in `cc` event) --------------------------------------
 ## The groups that write an nrvComparison table, by analysis kind: lm (landscape metrics) and st (stand-level
 ## measures). pm and the other kinds have none, so they are not on the figure.
@@ -3313,9 +2892,6 @@ makeAnimation <- function(sim) {
 .ccAllTitles <- function() c(landscape = "Landscape metrics", stand = "Stand-level measures")
 .ccAllXlab <- function() "position relative to the natural range (0 = lowest, 1 = highest simulated value)"
 .ccAllLimits <- function() c(-1, 2) ## a point further out than one range width beyond an end is drawn at the limit
-
-## The legend name of the tick at the NRV middle, on the overview and on the combined figure
-.nrvMidLabel <- function() "median of NRV-year means"
 
 ## `x` on the scale where the NRV range [lo, hi] is 0 to 1. A range of one value (hi == lo) is given a width of
 ## 1% of the value (at least 0.01) centred on it.
@@ -3327,24 +2903,18 @@ makeAnimation <- function(sim) {
   (x - lo) / width
 }
 
-## The age classes from young to old: the run's (`ageClasses`), else the default ones; any other class comes after
-## them, by name.
-.ccAllAgeOrder <- function(ageClasses = NULL) {
-  if (length(ageClasses)) as.character(ageClasses) else c("Young", "Immature", "Mature", "Old")
-}
-
-## Order of the stand-level rows: biomass, the age classes young to old (`.ccAllAgeOrder()`; others after, by
-## name; `ageClasses` as for `.ccAllAgeOrder()`), the forested share, then the leading types. Landscape rows have
+## Order of the stand-level rows: biomass, the age classes young to old (`nrvtools::cc_all_age_order()`; others after, by
+## name; `ageClasses` as for `nrvtools::cc_all_age_order()`), the forested share, then the leading types. Landscape rows have
 ## one rank, so they keep their order.
 .standRank <- function(metric, group, ageClasses = NULL) {
-  ord <- .ccAllAgeOrder(ageClasses)
+  ord <- nrvtools::cc_all_age_order(ageClasses)
   age <- match(sub("^age_", "", metric), ord, nomatch = length(ord) + 1L)
   ifelse(group != "stand", 0, ifelse(metric == "biomassTg", 1,
          ifelse(grepl("^age_", metric), 2 + age / (length(ord) + 2),
          ifelse(metric == "forested", 3, 4))))
 }
 
-## The comparison of one analysis `kind` and reporting `layer` (`.nrvComparison()` rows), kept for the figure of
+## The comparison of one analysis `kind` and reporting `layer` (`nrvtools::nrv_comparison()` rows), kept for the figure of
 ## every group (`currentConditionAll()`) with its layer, its group and the metric's label (a `label` column, else
 ## nrvtools' name of the metric).
 .recordComparison <- function(kind, cmp, layer = "") {
@@ -3391,8 +2961,8 @@ makeAnimation <- function(sim) {
 .currentConditionAll <- function(data, title = "Current condition relative to the NRV") {
   titles <- attr(data, "titles")
   lim <- .ccAllLimits()
-  positionColour <- .positionColour()
-  midLabel <- .nrvMidLabel()
+  positionColour <- nrvtools::position_colour()
+  midLabel <- nrvtools::nrv_mid_label()
   clip <- data[data$clipped, , drop = FALSE]
   dir <- sign(clip$xCurrent)
   ggplot2::ggplot(data) +
@@ -3411,7 +2981,7 @@ makeAnimation <- function(sim) {
     ggplot2::scale_y_continuous(breaks = data$y, labels = data$label, expand = ggplot2::expansion(add = 0.8)) +
     ggplot2::scale_x_continuous(breaks = seq(lim[1], lim[2], 0.5), limits = lim + c(-0.1, 0.1)) +
     ggplot2::scale_colour_manual(values = positionColour, breaks = names(positionColour),
-                                 labels = unname(.positionLabels()), drop = FALSE, name = "current condition") +
+                                 labels = unname(nrvtools::position_labels()), drop = FALSE, name = "current condition") +
     ggplot2::scale_shape_manual(values = stats::setNames(124, midLabel), name = NULL) +
     ggplot2::labs(x = .ccAllXlab(), y = NULL, title = title) +
     ggplot2::theme_bw(base_size = 9) +
@@ -3550,12 +3120,12 @@ currentConditionAll <- function(sim) {
     if (!nrow(d)) {
       next
     }
-    pages <- .ccOverviewPages(d)
+    pages <- nrvtools::cc_overview_pages(d)
     dir <- .ppFigDir(sim, "stability", "all", "current_condition")
     for (pg in seq_along(pages)) {
-      lay <- .ccOverviewLayout(length(unique(pages[[pg]]$panel)))
-      g <- .currentConditionOverview(
-        pages[[pg]], title = .pageTitle(paste0("Current condition relative to the NRV: ", p), pg, length(pages))
+      lay <- nrvtools::cc_overview_layout(length(unique(pages[[pg]]$panel)))
+      g <- nrvtools::current_condition_overview(
+        pages[[pg]], title = nrvtools::page_title(paste0("Current condition relative to the NRV: ", p), pg, length(pages))
       )
       f <- file.path(dir, paste0("current_condition_", safe(p), "_p", pg, ".png"))
       ggplot2::ggsave(f, g, width = lay$width, height = lay$height, device = ragg::agg_png)
@@ -3591,7 +3161,7 @@ stabilityCheck <- function(sim) {
   series$id <- .stabilityId(series)
   flags <- stats::setNames(res$flag, res$id)
   for (k in unique(series$kind)) {
-    pages <- .pages(res$id[res$kind == k])
+    pages <- nrvtools::id_pages(res$id[res$kind == k])
     for (pg in seq_along(pages)) {
       lay <- .figLayout(length(pages[[pg]]), paginate = TRUE)
       g <- .stabilityPanels(series[series$id %in% pages[[pg]], , drop = FALSE], flags, window, ncol = lay$ncol,
@@ -3632,41 +3202,9 @@ stabilityCheck <- function(sim) {
   data.frame(
     metric = c(paste0("age_", ageClasses), "forested", "biomassTg", paste0("lead_", names(lead))),
     value = c(100 * as.numeric(table(ac)) / max(1, sum(forest)), 100 * mean(forest),
-              sum(B[forest], na.rm = TRUE) * 0.01 * pixelHa / 1e6, ## as .annualSeriesRow()
+              sum(B[forest], na.rm = TRUE) * 0.01 * pixelHa / 1e6, ## as nrvtools::annual_series_row()
               100 * as.numeric(lead) / length(pgm))
   )
-}
-
-## The vegetation type code of each pixel of a saved vegTypeMap (its levels: ID, code)
-.vtmCodes <- function(vtm) {
-  lv <- terra::levels(vtm)[[1]]
-  lv[[2]][match(terra::values(vtm, mat = FALSE), lv[[1]])]
-}
-
-## The snapshot files of each rep and time, one row each: rep (the rep folder), time, sam, vtm, pgm, cd. A cohort
-## part file is keyed by its folders (see .repFolder(), .fileYear()), every other file by its own name and folder.
-.snapshotTable <- function(sam, vtm, pgm, cd) {
-  key <- function(f, col) {
-    part <- .isCohortPart(f)
-    time <- rep(NA_real_, length(f))
-    time[part] <- .fileYear(f[part])
-    time[!part] <- as.numeric(sub("^.*_year([0-9.]+)\\.[^.]*$", "\\1", basename(f[!part])))
-    d <- data.frame(rep = basename(.repFolder(f)), time = time, f)
-    names(d)[3] <- col
-    d
-  }
-  Reduce(function(a, b) merge(a, b, by = c("rep", "time")),
-         list(key(sam, "sam"), key(vtm, "vtm"), key(pgm, "pgm"), key(cd, "cd")))
-}
-
-## A vegetation type absent from a snapshot leads 0% of it: every metric of `rows` (rep, time, metric, value)
-## at every rep x time, 0 where missing; `metrics` adds metrics found elsewhere (e.g. only in the current condition).
-.fillAbsentMetrics <- function(rows, metrics = character(0)) {
-  grid <- expand.grid(rep = unique(rows$rep), time = unique(rows$time), metric = union(unique(rows$metric), metrics),
-                      stringsAsFactors = FALSE)
-  out <- merge(grid, rows, by = c("rep", "time", "metric"), all.x = TRUE)
-  out$value[is.na(out$value)] <- 0
-  out[order(out$rep, out$time, out$metric), ]
 }
 
 .leadingYlab <- function() "Share of the area (%)" ## the y title of the leading-type figures
@@ -3675,8 +3213,8 @@ stabilityCheck <- function(sim) {
 ## the leading type (by `sppEquiv`'s EN_generic_full when it has one), or the measure itself.
 .standClass <- function(metric, sppEquiv = NULL, sppEquivCol = "LandR") {
   code <- sub("^lead_", "", metric)
-  sp <- .sppFullNames(code, sppEquiv, sppEquivCol)
-  sp <- ifelse(is.na(sp), .vegTypeLabels(code), sp)
+  sp <- nrvtools::spp_full_names(code, sppEquiv, sppEquivCol)
+  sp <- ifelse(is.na(sp), nrvtools::veg_type_labels(code), sp)
   ifelse(metric == "biomassTg", "Total tree biomass",
   ifelse(metric == "forested", "Forested",
   ifelse(grepl("^age_", metric), sub("^age_", "", metric), sp)))
@@ -3691,44 +3229,6 @@ stabilityCheck <- function(sim) {
   ifelse(grepl("^age_", metric), paste0(cls, " forest, share of forested area (%)"),
          paste0(cls, " leading, share of the area (%)"))))
 }
-
-## One stand-level figure: each rep a thin line, the median over reps bold, the current condition a circle, the
-## NRV years shaded. `data` = list(series = (rep, time, class, value), cc = (time, class, value[, position]),
-## period =, title =, ylab =). Classes are coloured and named in a legend on the right (the class only, in as many
-## columns as it takes to fit); when `cc` has a `position` the figure is of one class, drawn in black, and the
-## circle is filled by its position against the NRV range (`.positionColour()`).
-.standSeriesPanels <- function(data) {
-  d <- data$series
-  cc <- data$cc
-  nClass <- length(unique(d$class))
-  byPosition <- "position" %in% names(cc)
-  med <- stats::aggregate(value ~ class + time, d, stats::median)
-  gg <- ggplot2::ggplot(d, ggplot2::aes(time, value, colour = class)) +
-    ggplot2::annotate("rect", xmin = min(data$period), xmax = max(data$period), ymin = -Inf, ymax = Inf,
-                      alpha = 0.15, fill = "orange") +
-    ggplot2::geom_line(ggplot2::aes(group = interaction(class, rep)), alpha = 0.35, linewidth = 0.3) +
-    ggplot2::geom_line(data = med, linewidth = 1)
-  gg <- if (byPosition) {
-    gg +
-      ggplot2::scale_colour_manual(values = stats::setNames(rep("black", nClass), unique(d$class)), guide = "none") +
-      ggplot2::geom_point(data = cc, ggplot2::aes(time, value, fill = position), inherit.aes = FALSE,
-                          shape = 21, colour = "black", size = 3.5, stroke = 1) +
-      ggplot2::scale_fill_manual(values = .positionColour(), labels = function(b) unname(.positionLabels()[b]),
-                                 name = "current condition")
-  } else {
-    gg + ggplot2::geom_point(data = cc, shape = 1, size = 2.5, stroke = 1) +
-      ggplot2::guides(colour = ggplot2::guide_legend(ncol = ceiling(nClass / 12)))
-  }
-  gg +
-    ggplot2::labs(x = "Simulation year", y = data$ylab, colour = NULL, title = data$title,
-                  caption = "thin lines: replicates; bold: median; circle: current condition; shaded: NRV years") +
-    ggplot2::theme_bw(base_size = 12) +
-    ggplot2::theme(legend.position = if (nClass > 1L || byPosition) "right" else "none")
-}
-
-## The largest value of each stand-level metric over the replicates' snapshots and the current condition: a type that
-## leads only today (0 in every replicate) still counts, and one above the threshold only today.
-.leadMax <- function(series, ccRows) tapply(c(series$value, ccRows$value), c(series$metric, ccRows$metric), max)
 
 ## The class of each stand-level row as a factor in the order of `.standRank()` (biomass, the age classes young to
 ## old, the forested share, the leading types by name), for the legend and colours of a figure.
@@ -3745,10 +3245,10 @@ stabilityCheck <- function(sim) {
   if (length(sa) != 1L || is.na(sa) || !nzchar(sa)) "unit" else as.character(sa)
 }
 
-## The data of one figure per leading type (`lead_*` metrics that lead somewhere), for `.standSeriesPanels()`: the
-## replicates' series, the current condition with its `position` from `cmp` (.nrvComparison() rows), named by metric.
+## The data of one figure per leading type (`lead_*` metrics that lead somewhere), for `nrvtools::stand_series_panels()`: the
+## replicates' series, the current condition with its `position` from `cmp` (nrvtools::nrv_comparison() rows), named by metric.
 .speciesFigData <- function(series, ccRows, cmp, period, sa, sppEquiv = NULL, sppEquivCol = "LandR") {
-  leadMax <- .leadMax(series, ccRows)
+  leadMax <- nrvtools::lead_max(series, ccRows)
   m <- names(leadMax)[grepl("^lead_", names(leadMax)) & leadMax > 0]
   ccRows$position <- cmp$position[match(ccRows$metric, cmp$metric)]
   stats::setNames(lapply(m, function(x) {
@@ -3758,14 +3258,14 @@ stabilityCheck <- function(sim) {
   }), m)
 }
 
-## The rows of `.nrvComparison()` of the stand-level metrics in pages of at most `perPage` panels (a list of data
+## The rows of `nrvtools::nrv_comparison()` of the stand-level metrics in pages of at most `perPage` panels (a list of data
 ## frames, each with only its own panels), each panel named by `.standLabel()` and in the order of `.standRank()`;
-## for `.currentConditionOverview()`.
+## for `nrvtools::current_condition_overview()`.
 .standOverviewPages <- function(cmp, sppEquiv = NULL, sppEquivCol = "LandR", perPage = 24L, ageClasses = NULL) {
   cmp$panel <- .standLabel(cmp$metric, sppEquiv, sppEquivCol)
   ## biomass, the age classes young to old, the forested share, the leading types
   cmp <- cmp[order(.standRank(cmp$metric, rep("stand", nrow(cmp)), ageClasses), cmp$panel), , drop = FALSE]
-  .ccOverviewPages(cmp, perPage)
+  nrvtools::cc_overview_pages(cmp, perPage)
 }
 
 ## The figure groups of the stand-level metrics: age classes, leading types (those leading at least 0.5% of the
@@ -3788,18 +3288,18 @@ standMetrics <- function(sim) {
   sa <- .studyAreaLabel(sim)
   padL <- ceiling(log10(P(sim)$simTimes[2] + 1))
   ccYear <- P(sim)$simTimes[1]
-  snaps <- .snapshotTable(mod$sam, mod$vtm, mod$pgm, mod$cd)
-  ## the first replicate's maps and cohort file of the first year, each by its year however padded (see .repYearFile())
+  snaps <- nrvtools::snapshot_table(mod$sam, mod$vtm, mod$pgm, mod$cd)
+  ## the first replicate's maps and cohort file of the first year, each by its year however padded (see nrvtools::rep_year_file())
   cc <- data.frame(rep = "CC", time = ccYear, sam = mod$fsam0, vtm = mod$fvtm0,
-                   pgm = .repYearFile(mod$rep1Dir, ccYear, "pixelGroupMap", "tif", .discoverOutputFiles(sim), padL),
-                   cd = .cohortFile(mod$rep1Dir, ccYear, .yearFileName("cohortData", ccYear, "qs2", padL),
+                   pgm = nrvtools::rep_year_file(mod$rep1Dir, ccYear, "pixelGroupMap", "tif", .discoverOutputFiles(sim), padL),
+                   cd = nrvtools::cohort_file(mod$rep1Dir, ccYear, nrvtools::year_file_name("cohortData", ccYear, "qs2", padL),
                                     files = mod$cohortFiles))
-  .checkCohortFile(cc$cd, "cannot take the stand-level measures of the current condition")
+  nrvtools::check_cohort_file(cc$cd, "cannot take the stand-level measures of the current condition")
   cells <- NULL
   one <- function(f) {
     pgm <- terra::rast(f$pgm)
-    if (is.null(cells)) cells <<- which(.reportingCells(pgm, sim$studyAreaReporting))
-    row <- .standRow(terra::values(terra::rast(f$sam), mat = FALSE)[cells], .vtmCodes(terra::rast(f$vtm))[cells],
+    if (is.null(cells)) cells <<- which(nrvtools::reporting_cells(pgm, sim$studyAreaReporting))
+    row <- .standRow(terra::values(terra::rast(f$sam), mat = FALSE)[cells], nrvtools::vtm_codes(terra::rast(f$vtm))[cells],
                      terra::values(pgm, mat = FALSE)[cells], nrvtools::read_cohort_data(f$cd),
                      prod(terra::res(pgm)) / 1e4,
                      P(sim)$ageClassCutOffs, P(sim)$ageClasses)
@@ -3807,9 +3307,9 @@ standMetrics <- function(sim) {
   }
   series <- do.call(rbind, lapply(split(snaps, seq_len(nrow(snaps))), one))
   ccRows <- one(cc)
-  series <- .fillAbsentMetrics(series, ccRows$metric)
+  series <- nrvtools::fill_absent_metrics(series, ccRows$metric)
   series$rep <- as.integer(sub("^\\D*", "", series$rep))
-  ccRows <- .fillAbsentMetrics(ccRows, series$metric)
+  ccRows <- nrvtools::fill_absent_metrics(ccRows, series$metric)
   series$label <- .standLabel(series$metric, sim$sppEquiv, P(sim)$sppEquivCol)
   ccRows$label <- .standLabel(ccRows$metric, sim$sppEquiv, P(sim)$sppEquivCol)
   series$class <- .standClass(series$metric, sim$sppEquiv, P(sim)$sppEquivCol)
@@ -3822,7 +3322,7 @@ standMetrics <- function(sim) {
   mod$standSeries <- series ## for the stability check, when it runs in the same run
   env <- stats::aggregate(value ~ metric + time, series, function(v) c(mean = mean(v), min = min(v), max = max(v)))
   env <- data.frame(poly = sa, metric = env$metric, time = env$time, env$value)
-  cmp <- .nrvComparison(env, data.frame(poly = sa, metric = ccRows$metric, mean = ccRows$value), .nrvPeriod(sim))
+  cmp <- nrvtools::nrv_comparison(env, data.frame(poly = sa, metric = ccRows$metric, mean = ccRows$value), .nrvPeriod(sim))
   cmp$label <- .standLabel(cmp$metric, sim$sppEquiv, P(sim)$sppEquivCol)
   .recordComparison("st", cmp, sa)
 
@@ -3837,10 +3337,10 @@ standMetrics <- function(sim) {
   figDir <- .ppFigDir(sim, "st", sa)
   save <- function(data, f, dir = figDir) {
     f <- file.path(dir, paste0(f, ".png"))
-    ggplot2::ggsave(f, .standSeriesPanels(data), width = 9, height = 5, units = "in", device = ragg::agg_png)
+    ggplot2::ggsave(f, nrvtools::stand_series_panels(data), width = 9, height = 5, units = "in", device = ragg::agg_png)
     f
   }
-  groups <- .standGroups(.leadMax(series, ccRows), P(sim)$ageClasses)
+  groups <- .standGroups(nrvtools::lead_max(series, ccRows), P(sim)$ageClasses)
   pngs <- character(0)
   for (g in names(groups)) {
     m <- groups[[g]]$m
@@ -3861,10 +3361,10 @@ standMetrics <- function(sim) {
   ## where the current condition falls against the NRV, one panel per stand-level metric, in pages
   pages <- .standOverviewPages(cmp, sim$sppEquiv, P(sim)$sppEquivCol, ageClasses = P(sim)$ageClasses)
   for (pg in seq_along(pages)) {
-    lay <- .ccOverviewLayout(length(unique(pages[[pg]]$panel)))
+    lay <- nrvtools::cc_overview_layout(length(unique(pages[[pg]]$panel)))
     f <- file.path(figDir, paste0("current_condition_overview_p", pg, ".png"))
-    title <- .pageTitle(paste0("Current condition relative to the NRV: ", sa), pg, length(pages))
-    ggplot2::ggsave(f, .currentConditionOverview(pages[[pg]], title = title), width = lay$width, height = lay$height,
+    title <- nrvtools::page_title(paste0("Current condition relative to the NRV: ", sa), pg, length(pages))
+    ggplot2::ggsave(f, nrvtools::current_condition_overview(pages[[pg]], title = title), width = lay$width, height = lay$height,
                     device = ragg::agg_png)
     pngs <- c(pngs, f)
   }
@@ -3917,10 +3417,10 @@ plotFun <- function(sim) {
       reps <- layerReps("pm", p, mod$fvtm0)
       tasks <- c(
         tasks,
-        .envelopeFigTasks(sim, "pm", p, classLabels = .vegTypeLabels, nrvPeriod = shadePeriod,
-                          reps = .envelopeReps(reps, .vegTypeLabels)),
+        .envelopeFigTasks(sim, "pm", p, classLabels = nrvtools::veg_type_labels, nrvPeriod = shadePeriod,
+                          reps = .envelopeReps(reps, nrvtools::veg_type_labels)),
         .byClassFigTasks(sim, "pm", p, xlab = "Vegetation type",
-                         titlePrefix = paste0(p, " — "), classLabels = .vegTypeLabels,
+                         titlePrefix = paste0(p, " — "), classLabels = nrvtools::veg_type_labels,
                          nrvPeriod = nrvPeriod, reps = reps)
       )
     }
@@ -3954,44 +3454,6 @@ plotFun <- function(sim) {
 ## recorded every year measure it instead. Ported from the PE fork (PE#14, PE#16). Both parts are opt-in:
 ## `recordAnnualSeries` (mode 'single') records, 'autocorr' in `postprocessEvents` (mode 'multi') analyses.
 
-## The pixels of the reporting area, once: the annual row counts pixel groups within them every year.
-.reportingCells <- function(pixelGroupMap, studyAreaReporting) {
-  !is.na(terra::values(terra::mask(terra::rast(pixelGroupMap, vals = 1), studyAreaReporting), mat = FALSE))
-}
-
-## One row of landscape scalars from `cohortData` and `nPerGroup`, the number of reporting-area pixels in each
-## pixel group (`tabulate()` of the pixelGroupMap values; no rasters are made). The forested pixels are those of
-## the pixel groups in `cohortData`. Same definitions as the maps of `map_generators` (but at year 0, which this row takes at the
-## end of the year from the cohorts, the maps take the age layer by default): leading species from
-## `LandR::leadingByPixelGroup()` (what `vegTypeMapGenerator()` uses), stand age biomass-weighted
-## and floored to 10 years as `standAgeMapGenerator()` does. propYoung and propOld: stand age below the first
-## positive and at or above the last of the `ageClassCutOffs` (the module's first and last age classes);
-## totalBiomassTg: B (g/m2) times pixels times `pixelHa`; lead_<species>: proportion of the forested pixels
-## led by each species ("Mixed" included).
-.annualSeriesRow <- function(time, cohortData, nPerGroup, pixelHa, ageClassCutOffs,
-                             vegLeadingProportion, mixedType, sppEquiv, sppEquivCol) {
-  weightN <- function(pg) {
-    n <- nPerGroup[pg]
-    n[is.na(n)] <- 0
-    n
-  }
-  w <- rowsum(cbind(ageB = cohortData$age * cohortData$B, B = cohortData$B), cohortData$pixelGroup)
-  age <- data.frame(pixelGroup = as.integer(rownames(w)), age = floor(w[, "ageB"] / w[, "B"] / 10) * 10)
-  lead <- LandR::leadingByPixelGroup(cohortData, vegLeadingProportion, mixedType = mixedType, sppEquiv = sppEquiv,
-                                     sppEquivCol = sppEquivCol)
-  nAge <- weightN(age$pixelGroup)
-  nLead <- weightN(lead$pixelGroup)
-  nForest <- sum(nAge)
-  byLead <- tapply(nLead, as.character(lead$leading), sum) / sum(nLead)
-  cuts <- ageClassCutOffs[ageClassCutOffs > min(ageClassCutOffs)]
-  data.frame(
-    time = time, propYoung = sum(nAge[age$age < min(cuts)]) / nForest, propOld = sum(nAge[age$age >= max(cuts)]) / nForest,
-    meanStandAge = sum(age$age * nAge) / nForest,
-    totalBiomassTg = sum(as.numeric(cohortData$B) * weightN(cohortData$pixelGroup)) * 0.01 * pixelHa / 1e6,
-    as.list(stats::setNames(as.numeric(byLead), paste0("lead_", names(byLead))))
-  )
-}
-
 ## all years' rows in one table: a species leading in only some years is 0 in the others
 .bindAnnualRows <- function(rows) {
   d <- data.table::rbindlist(rows, fill = TRUE)
@@ -4006,11 +3468,11 @@ annualSeriesEvent <- function(sim) {
     return(invisible(sim)) ## the first map_generators said so; no series
   }
   if (is.null(mod$reportingCells)) {
-    mod$reportingCells <- .reportingCells(sim$pixelGroupMap, sim$studyAreaReporting)
+    mod$reportingCells <- nrvtools::reporting_cells(sim$pixelGroupMap, sim$studyAreaReporting)
   }
   nPerGroup <- tabulate(terra::values(sim$pixelGroupMap, mat = FALSE)[mod$reportingCells])
   mod$annualSeries[[length(mod$annualSeries) + 1L]] <-
-    .annualSeriesRow(time(sim), sim$cohortData, nPerGroup, prod(terra::res(sim$pixelGroupMap)) / 1e4,
+    nrvtools::annual_series_row(time(sim), sim$cohortData, nPerGroup, prod(terra::res(sim$pixelGroupMap)) / 1e4,
                      P(sim)$ageClassCutOffs, P(sim)$vegLeadingProportion, P(sim)$mixedType,
                      sim$sppEquiv, P(sim)$sppEquivCol)
   if (time(sim) < end(sim)) {
@@ -4027,25 +3489,13 @@ saveAnnualSeries <- function(sim) {
   registerOutputs(f, sim)
 }
 
-## The full names (`sppEquiv`'s EN_generic_full) of species `code`s, NA for a code without one or when `sppEquiv` has
-## no such column. A code shared by several sppEquiv rows (a merged species) takes all of their names, joined by " / ".
-.sppFullNames <- function(code, sppEquiv = NULL, sppEquivCol = "LandR") {
-  if (is.null(sppEquiv) || !"EN_generic_full" %in% names(sppEquiv)) {
-    return(rep(NA_character_, length(code)))
-  }
-  vapply(code, function(cd) {
-    nm <- unique(stats::na.omit(sppEquiv[["EN_generic_full"]][sppEquiv[[sppEquivCol]] %in% cd]))
-    if (length(nm)) paste(nm, collapse = " / ") else NA_character_
-  }, character(1), USE.NAMES = FALSE)
-}
-
 ## Full names of the annual series: the landscape scalars by name, and a species' full name for lead_<code>
 ## (its code when `sppEquiv` has no `EN_generic_full` column or no name for it)
 .annualSeriesLabel <- function(series, sppEquiv = NULL, sppEquivCol = "LandR") {
   known <- c(propYoung = "Proportion of forest young", propOld = "Proportion of forest old",
              meanStandAge = "Mean stand age", totalBiomassTg = "Total biomass (Tg)")
   code <- sub("^lead_", "", series)
-  full <- .sppFullNames(code, sppEquiv, sppEquivCol)
+  full <- nrvtools::spp_full_names(code, sppEquiv, sppEquivCol)
   ifelse(grepl("^lead_", series), paste("Leading:", ifelse(is.na(full), code, full)),
          ifelse(series %in% names(known), known[series], series))
 }

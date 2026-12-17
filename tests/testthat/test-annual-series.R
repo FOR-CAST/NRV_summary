@@ -309,15 +309,6 @@ test_that("the event says when the NRV is too short for the autocorrelation time
   expect_false(grepl("tend to be low", fast$msgs))
 })
 
-test_that(".reportingCells keeps the pixels inside a reporting area smaller than the map", {
-  pgm <- terra::rast(nrows = 4, ncols = 4, xmin = 0, xmax = 400, ymin = 0, ymax = 400, vals = rep(1:4, 4))
-  half <- terra::as.polygons(terra::ext(0, 200, 0, 400))
-  terra::crs(half) <- terra::crs(pgm)
-  cells <- moduleFn(".reportingCells", new.env())(pgm, half)
-  expect_identical(sum(cells), 8L)
-  expect_identical(tabulate(terra::values(pgm, mat = FALSE)[cells]), c(4L, 4L)) ## groups 1 and 2 only
-})
-
 test_that("multi mode reads the reps' annual series and writes the autocorrelation csv and figure", {
   withr::local_package("SpaDES.core")
   root <- withr::local_tempdir()

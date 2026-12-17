@@ -5,9 +5,9 @@
 standRow <- function(...) moduleFn(".standRow", new.env())(...)
 standLabel <- function(...) moduleFn(".standLabel", new.env())(...)
 standClass <- function(...) moduleFn(".standClass", new.env())(...)
-standSeriesPanels <- function(...) moduleFn(".standSeriesPanels", new.env())(...)
-nrvComparison <- function(...) moduleFn(".nrvComparison", new.env())(...)
-positionColour <- function(...) moduleFn(".positionColour", new.env())(...)
+standSeriesPanels <- function(...) nrvtools::stand_series_panels(...)
+nrvComparison <- function(...) nrvtools::nrv_comparison(...)
+positionColour <- function(...) nrvtools::position_colour(...)
 
 ## a sim with its output path in a scratch directory, and no module loaded
 stSim <- function(.env = parent.frame()) {
@@ -57,68 +57,11 @@ test_that("current biomass excludes a cell masked as urban", {
   expect_equal(v[["forested"]], 100 * 2 / 3)
 })
 
-test_that("snapshot files pair by rep folder and year", {
-  f <- function(kind, ext) c(sprintf("o/rep2/%s_year2120.%s", kind, ext), sprintf("o/rep1/%s_year2020.%s", kind, ext),
-                             sprintf("o/rep1/%s_year2120.%s", kind, ext))
-  s <- moduleFn(".snapshotTable", new.env())(f("standAgeMap", "tif"), f("vegTypeMap", "tif"), f("pixelGroupMap", "tif"),
-                                             f("cohortData", "qs2"))
-  expect_identical(nrow(s), 3L)
-  i <- s$rep == "rep2"
-  expect_identical(s$time[i], 2120)
-  expect_identical(s$cd[i], "o/rep2/cohortData_year2120.qs2")
-  expect_identical(s$vtm[i], "o/rep2/vegTypeMap_year2120.tif")
-})
-
-test_that("snapshot files pair by rep folder and year, the parquet cohorts too", {
-  f <- function(kind) sprintf("o/rep%d/%s_year%04d.tif", c(2, 1, 1), kind, c(2120, 2020, 2120))
-  cd <- sprintf("o/rep%d/cohortData/year=%04d/part-0.parquet", c(1, 2, 1), c(2120, 2120, 2020))
-  s <- moduleFn(".snapshotTable", new.env())(f("standAgeMap"), f("vegTypeMap"), f("pixelGroupMap"), cd)
-  expect_identical(nrow(s), 3L)
-  i <- s$rep == "rep2"
-  expect_identical(s$time[i], 2120)
-  expect_identical(s$cd[i], "o/rep2/cohortData/year=2120/part-0.parquet")
-  expect_identical(s$vtm[i], "o/rep2/vegTypeMap_year2120.tif")
-})
-
-test_that("a type absent from a snapshot leads 0% of it, also one found only in the current condition", {
-  rows <- data.frame(rep = c(1, 1, 2), time = c(0, 100, 0), metric = c("lead_A", "lead_B", "lead_A"), value = c(5, 7, 3))
-  out <- moduleFn(".fillAbsentMetrics", new.env())(rows, "lead_C")
-  expect_identical(nrow(out), 2L * 2L * 3L)
-  expect_equal(out$value[out$rep == 2 & out$time == 100 & out$metric == "lead_A"], 0)
-  expect_equal(sum(out$value[out$metric == "lead_C"]), 0)
-})
-
-test_that("the current condition is inside, above or below the NRV range of the NRV years only", {
-  env <- data.frame(poly = "E", metric = rep(c("a", "b", "c"), each = 3), time = rep(c(0, 700, 1000), 3),
-                    mean = 5, min = c(0, 2, 3, 0, 2, 3, 0, 2, 3), max = c(100, 8, 9, 100, 8, 9, 100, 8, 9))
-  cc <- data.frame(poly = "E", metric = c("a", "b", "c"), mean = c(9, 50, 1))
-  r <- nrvComparison(env, cc, c(700, 1000))
-  r <- r[order(r$metric), ]
-  expect_identical(r$position, c("inside", "above", "below")) ## 9 is the top of the range: inside
-  expect_equal(r$lo, rep(2, 3))
-  expect_equal(r$hi, rep(9, 3))
-})
-
-test_that("an all-NA NRV year does not blank the range, whichever of min, max and mean is missing", {
-  env <- data.frame(poly = "E", metric = "a", time = c(700, 800, 900, 1000),
-                    mean = c(5, NA, 5, 5), min = c(2, NA, NA, 3), max = c(8, NA, 9, NA))
-  r <- moduleFn(".nrvRange", new.env())(env, c(700, 1000))
-  expect_equal(c(r$lo, r$hi, r$mid), c(2, 9, 5))
-})
-
 test_that("stand-level labels name the leading type by sppEquiv", {
   se <- data.frame(LandR = "Pice_mar", EN_generic_full = "Black spruce")
   expect_identical(standLabel(c("lead_Pice_mar", "age_Old", "forested", "biomassTg"), se),
                    c("Black spruce leading, share of the area (%)", "Old forest, share of forested area (%)",
                      "Forested share of the area (%)", "Total tree biomass (Tg)"))
-})
-
-test_that("the stand-level figure draws reps, their median and the current condition", {
-  s <- data.frame(rep = rep(1:2, each = 3), time = rep(c(0, 500, 1000), 2), class = "Old", value = 1:6)
-  g <- standSeriesPanels(list(series = s, cc = data.frame(time = 0, class = "Old", value = 2),
-                              period = c(700, 1000), title = "t", ylab = "y"))
-  expect_s3_class(g, "ggplot")
-  expect_silent(ggplot2::ggplot_build(g))
 })
 
 test_that("legend entries are the class only, on the right, in columns that keep them on the figure", {
@@ -134,16 +77,6 @@ test_that("legend entries are the class only, on the right, in columns that keep
   expect_identical(g$theme$legend.position, "right")
   expect_identical(g$guides$guides$colour$params$ncol, 3) ## 30 entries: 12 to a column
   expect_identical(as.character(unique(ggplot2::ggplot_build(g)$plot$data$class))[1], "Species number 1")
-})
-
-test_that("a position colours the current condition: inside green, below blue, above purple", {
-  expect_identical(unname(positionColour()[c("inside", "below", "above")]), c("#1b9e77", "#2166ac", "#7b3294"))
-  s <- data.frame(rep = rep(1:2, each = 3), time = rep(c(0, 500, 1000), 2), class = "Old", value = 1:6)
-  g <- standSeriesPanels(list(series = s, cc = data.frame(time = 0, class = "Old", value = 2, position = "above"),
-                              period = c(700, 1000), title = "t", ylab = "y"))
-  b <- ggplot2::ggplot_build(g)
-  pt <- b$data[[length(b$data)]]
-  expect_identical(pt$fill, "#7b3294")
 })
 
 test_that("each leading type, the mixed class included, gets a figure with its position", {
@@ -171,7 +104,7 @@ test_that("the last stand page draws only its own panels", {
   expect_false(any(pages[[2]]$panel %in% pages[[1]]$panel))
   expect_identical(sort(unlist(lapply(pages, function(p) as.character(unique(p$panel))))),
                    sort(unique(standLabel(mets))))
-  b <- ggplot2::ggplot_build(moduleFn(".currentConditionOverview", new.env())(pages[[2]]))
+  b <- ggplot2::ggplot_build(nrvtools::current_condition_overview(pages[[2]]))
   expect_equal(length(unique(b$layout$layout$PANEL)), 6L)
 })
 
@@ -524,7 +457,7 @@ test_that("a leading type found only in the current condition, or above the thre
   series <- rbind(rows("lead_A", 1, c(60, 60)), rows("lead_B", 1, c(0.3, 0.2)), rows("lead_C", 1, c(0, 0)),
                   rows("lead_D", 1, c(0, 0)))
   cc <- data.frame(metric = c("lead_A", "lead_B", "lead_C", "lead_D"), time = 0, value = c(50, 5, 4, 0.1))
-  lm <- moduleFn(".leadMax", new.env())(series, cc)
+  lm <- nrvtools::lead_max(series, cc)
   expect_equal(lm[["lead_B"]], 5)
   expect_equal(lm[["lead_C"]], 4) ## present only in the current condition
   m <- moduleFn(".standGroups", new.env())(lm, c("Young", "Old"))$leading$m
@@ -686,7 +619,7 @@ test_that("the bc year-0 check stops, naming both formats' paths, when the year-
   ## the bc event needs the BC seral inputs (landcover and seral tables), so the two steps it takes are run on their
   ## own: .repYear0Files() chooses the file and .checkCohortFile() stops
   year0 <- moduleFn(".repYear0Files", new.env())
-  check <- moduleFn(".checkCohortFile", new.env())
+  check <- nrvtools::check_cohort_file
   rep1 <- file.path(withr::local_tempdir(), "rep01")
   dir.create(rep1)
   f <- year0(rep1, file.path(rep1, "cohortData_year0700.qs2"))$cohortData
